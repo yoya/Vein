@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Vein ルームの実験</title>
+<style>
+  body { font: 15px/1.6 system-ui; margin: 1em; }
+  #nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; margin-top: 1em; }
+  .node { border: 2px solid #999; padding: 8px; }
+  .node.all { border-color: green; }
+  .node.away { border-color: orange; }
+  .node pre { height: 9em; overflow: auto; margin: 4px 0; font-size: 12px; white-space: pre-wrap; background: #8881; }
+  .node input { width: 60%; }
+</style>
+<h1>Vein ルームの実験</h1>
+<p>枠の 1 つずつが別のノードです。全員と繋がると緑、スーパーノードと切れている間は橙になります。</p>
+<p>
+  <button id="add">ノードを増やす</button>
+  <button id="drop">スーパーノードとの接続を全部切る</button>
+  <a id="invite" target="_blank">同じルームを別の窓で開く</a>
+</p>
+<div id="nodes"></div>
+<script type="module">
+import { Mesh } from "/src/client/mesh.ts";
+import { formatInvite, parseInvite } from "/src/protocol/invite.ts";
+import { createRoomKey } from "/src/protocol/room.ts";
+
+const { supernode } = await (await fetch("/config")).json();
+const invite = location.hash
+  ? parseInvite(location.href)
+  : { kind: "private", supernode, roomKey: createRoomKey() };
+document.querySelector("#invite").href = `/?nodes=1${formatInvite(invite)}`;
+
+const short = (id) => id.slice(0, 5);
+
+async function addNode() {
+  const box = document.createElement("div");
+  box.className = "node";
+  box.innerHTML = `<b></b> <span></span><pre></pre>
+    <form><input placeholder="全員に送る文字"> <button>送る</button> <button type="button">退出</button></form>`;
+  document.querySelector("#nodes").append(box);
+  const [title, status, log, form] = box.children;
+  const [text, , leave] = form.elements;
+  const say = (line) => { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; };
+
+  let mesh;
+  let away = false;
+  let last = "";
+  const show = async () => {
+    if (!mesh) return;
+    const members = mesh.members;
+    const open = members.filter((id) => mesh.isOpen(id));
+    status.textContent = `相手 ${members.length} 人、接続 ${open.length} 本`;
+    box.className = `node ${away ? "away" : members.length > 0 && open.length === members.length ? "all" : ""}`;
+    const paths = await Promise.all(open.map(async (id) => `${short(id)}: ${await mesh.path(id)}`));
+    if (paths.join() !== last) say("経路 " + ((last = paths.join()) || "なし"));
+  };
+  try {
+    mesh = await Mesh.join({
+      supernode: invite.supernode,
+      roomKey: invite.roomKey,
+      relayOnly: new URLSearchParams(location.search).has("relay"),
+      onMemberJoin: (id) => { say(`参加 ${short(id)}`); show(); },
+      onMemberLeave: (id) => { say(`退出 ${short(id)}`); show(); },
+      onLinkOpen: show,
+      onLinkLost: (id) => { say(`切断 ${short(id)}`); show(); },
+      onData: (from, channel, data) => say(`${short(from)}「${data}」`),
+      onReconnecting: () => { away = true; say("スーパーノードと切れた"); show(); },
+      onReconnected: () => { away = false; say("スーパーノードに戻った"); show(); },
+      onSecurityError: (detail, id) => say(`警告 ${short(id)}: ${detail}`),
+      onClosed: (reason) => { say(`終了 ${reason}`); form.remove(); },
+    });
+  } catch (error) {
+    return say(String(error));
+  }
+  title.textContent = short(mesh.nodeId);
+  show();
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const sent = mesh.members.filter((id) => mesh.send(id, "msg", text.value));
+    say(`自分「${text.value}」（${sent.length} 人へ）`);
+    text.value = "";
+  };
+  leave.onclick = () => { mesh.leave(); box.remove(); };
+}
+
+document.querySelector("#add").onclick = addNode;
+document.querySelector("#drop").onclick = () => fetch("/disconnect", { method: "POST" });
+const count = Math.min(10, Math.max(1, Number(new URLSearchParams(location.search).get("nodes")) || 1));
+for (let i = 0; i < count; i++) addNode();
+</script>
+</html>
