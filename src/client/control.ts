@@ -1,11 +1,23 @@
 // 隣のノードと ctl で交わす、受信状況のメッセージ。設計は docs/DESIGN.md の 7.4。
 
 import { fromBase64Url } from "../protocol/bytes.ts";
+import { MAX_CHUNKS, isFileId } from "../protocol/file.ts";
 
 /** nodeId ごとの連番。 */
 export type Numbers = Map<string, number>;
 
+export type FileControl =
+  /** このファイルを集めている。chunks は、もう持っている断片。相手は holds を返す。 */
+  | { type: "seek"; file: string; chunks: number[] }
+  /** 持っている断片。増えるたびに、増えた分を送る。 */
+  | { type: "holds"; file: string; chunks: number[] }
+  /** この断片が欲しい。 */
+  | { type: "want"; file: string; chunk: number }
+  /** 頼まれた断片を送れない。 */
+  | { type: "none"; file: string; chunk: number };
+
 export type Control =
+  | FileControl
   | {
       type: "have";
       /** 送信者ごとに、どこまで続けて受け取ったか。 */
@@ -36,6 +48,17 @@ export function parseControl(text: string): Control | "malformed" | "unknown" {
   }
   if (typeof c !== "object" || c === null) return "malformed";
   if (c.type === "ack") return isNumber(c.direct) ? { type: "ack", direct: c.direct } : "malformed";
+  if (c.type === "seek" || c.type === "holds") {
+    const { type, file, chunks } = c;
+    if (!isFileId(file) || !Array.isArray(chunks) || chunks.length > MAX_CHUNKS || !chunks.every(isChunk)) {
+      return "malformed";
+    }
+    return { type, file, chunks };
+  }
+  if (c.type === "want" || c.type === "none") {
+    const { type, file, chunk } = c;
+    return isFileId(file) && isChunk(chunk) ? { type, file, chunk } : "malformed";
+  }
   if (c.type !== "have") return "unknown";
   const messages = readNumbers(c.messages);
   const profiles = readNumbers(c.profiles);
@@ -53,6 +76,10 @@ export function parseControl(text: string): Control | "malformed" | "unknown" {
 
 function isNumber(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
+}
+
+function isChunk(value: unknown): value is number {
+  return isNumber(value) && value < MAX_CHUNKS;
 }
 
 function readNumbers(value: unknown): Numbers | null {

@@ -52,14 +52,19 @@ export async function openPrivateRoom(roomKey: Bytes): Promise<PrivateRoom> {
  * ルームや人の名前をそろえる。使えない名前なら null。
  * 制御文字・改行と、文字の向きを変える文字は、画面の表示を偽装できるので拒否する。
  */
-export function normalizeName(name: string): string | null {
+export function normalizeName(name: string, maxLength = MAX_NAME_LENGTH): string | null {
   const normalized = name.normalize("NFC").trim();
   const length = [...normalized].length;
-  if (length < 1 || length > MAX_NAME_LENGTH) return null;
+  if (length < 1 || length > maxLength) return null;
   if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u.test(normalized)) {
     return null;
   }
   return normalized;
+}
+
+/** 相手から届いた名前が、そろえた後の形になっているか。 */
+export function isDisplayName(name: string, maxLength = MAX_NAME_LENGTH): boolean {
+  return normalizeName(name, maxLength) === name;
 }
 
 /** 見た目が同じ名前を同じルームにそろえる。使えない名前なら例外を投げる。 */

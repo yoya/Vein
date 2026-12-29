@@ -28,6 +28,10 @@ const JOIN_TIMEOUT = 10 * SECOND;
 const SILENCE_LIMIT = 45 * SECOND;
 const STALE_ON_RETURN = 25 * SECOND;
 const TURN_REFRESH = 30 * 60 * SECOND;
+/**
+ * 中継の上限のうち、ファイルに使う割合。上限いっぱいまで送ると、最新の値や音声まで捨てられる。
+ */
+const BULK_SHARE = 0.6;
 const FIRST_REJOIN_DELAY = 1 * SECOND;
 const FIRST_LINK_DELAY = 0.5 * SECOND;
 const MAX_DELAY = 30 * SECOND;
@@ -42,6 +46,8 @@ export interface MeshEvents {
   onMemberLeave?(nodeId: string): void;
   onLinkOpen?(nodeId: string, link: PeerLink): void;
   onLinkLost?(nodeId: string): void;
+  /** bulk を、また送れるようになった。 */
+  onBulkReady?(nodeId: string): void;
   onData?(from: string, channel: ChannelName, data: string | ArrayBuffer): void;
   /** スーパーノードとの接続が切れた。ノード間の接続は続く。 */
   onReconnecting?(): void;
@@ -88,6 +94,7 @@ export class Mesh {
   #socket: WebSocket | undefined;
   #turn: TurnAccess | undefined;
   #turnAt = 0;
+  #bulk = { amount: 0, at: 0 };
   #heardAt = 0;
   #rejoinDelay = FIRST_REJOIN_DELAY;
   #rejoinTimer: ReturnType<typeof setTimeout> | undefined;
@@ -324,6 +331,8 @@ export class Mesh {
       turn: this.#turn!,
       relayOnly: this.#options.relayOnly ?? false,
       send: (signal) => this.#sendSignal(nodeId, signal),
+      allowRelayed: (size) => this.#allowRelayed(size),
+      onBulkReady: () => this.#options.onBulkReady?.(nodeId),
       onOpen: () => {
         remote.delay = FIRST_LINK_DELAY;
         this.#options.onLinkOpen?.(nodeId, link);
@@ -336,6 +345,17 @@ export class Mesh {
     remote.startedAt = Date.now();
     if (wasOpen) this.#options.onLinkLost?.(nodeId);
     return link;
+  }
+
+  /** 上限はノードごとなので、中継を通るすべての接続で分け合う。 */
+  #allowRelayed(size: number): boolean {
+    const rate = this.#turn!.rate * BULK_SHARE;
+    const now = Date.now();
+    this.#bulk.amount = Math.min(rate, this.#bulk.amount + ((now - this.#bulk.at) / SECOND) * rate);
+    this.#bulk.at = now;
+    if (this.#bulk.amount < size) return false;
+    this.#bulk.amount -= size;
+    return true;
   }
 
   #linkLost(nodeId: string, remote: Remote, link: PeerLink): void {
@@ -405,6 +425,7 @@ export class Mesh {
   // ---- 後始末と見張り ----
 
   #check(): void {
+    for (const { link } of this.#remotes.values()) if (link?.open) void link.checkPath();
     const socket = this.#socket;
     if (this.#state !== "joined" || !socket) return;
     if (Date.now() - this.#heardAt > SILENCE_LIMIT) return this.#dropped(socket);

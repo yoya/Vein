@@ -29,8 +29,12 @@ export interface LinkOptions {
   n: number;
   turn: TurnAccess;
   relayOnly: boolean;
+  /** 中継で bulk を送ってよければ、その量を使う。 */
+  allowRelayed(size: number): boolean;
   send(signal: Signal): void;
   onOpen(): void;
+  /** bulk を送れない状態が終わった。 */
+  onBulkReady(): void;
   onData(channel: ChannelName, data: string | ArrayBuffer): void;
   /** 切れたか、繋がらなかった。1 回だけ呼ぶ。close() では呼ばない。 */
   onLost(): void;
@@ -42,6 +46,8 @@ export class PeerLink {
   open = false;
   /** 一度でも開いたか。閉じた後も残る。 */
   wasOpen = false;
+  /** 中継を通っているか。分かるまでは、通っているとみなす。 */
+  relayed = true;
   readonly #options: LinkOptions;
   readonly #pc: RTCPeerConnection;
   readonly #channels = new Map<ChannelName, RTCDataChannel>();
@@ -82,6 +88,10 @@ export class PeerLink {
         if (this.open) options.onData(name, data);
         else this.#early.push([name, data]);
       };
+      if (name === "bulk") {
+        channel.bufferedAmountLowThreshold = MAX_BUFFERED.bulk / 2;
+        channel.onbufferedamountlow = () => options.onBulkReady();
+      }
       this.#channels.set(name, channel);
     }
     this.#timer = setTimeout(() => this.#lost(), CONNECT_TIMEOUT);
@@ -122,6 +132,11 @@ export class PeerLink {
   send(channel: ChannelName, data: string | Bytes): boolean {
     const target = this.#channels.get(channel)!;
     if (!this.open || target.readyState !== "open" || target.bufferedAmount > MAX_BUFFERED[channel]) return false;
+    if (channel === "bulk" && this.relayed && !this.#options.allowRelayed(data.length)) {
+      // 一斉に起きると、いつも同じ相手が先になる。
+      setTimeout(() => this.#options.onBulkReady(), 30 + Math.random() * 40);
+      return false;
+    }
     // 型の上で string と Bytes が別の呼び方になっているため、分けて呼ぶ。
     if (typeof data === "string") target.send(data);
     else target.send(data);
@@ -134,6 +149,12 @@ export class PeerLink {
     this.open = false;
     clearTimeout(this.#timer);
     this.#pc.close();
+  }
+
+  /** 経路は、繋がった後にも変わりうる。 */
+  async checkPath(): Promise<void> {
+    const path = await this.path();
+    if (path) this.relayed = path.includes("relay");
   }
 
   /** 選ばれた経路。診断用。 */
@@ -162,6 +183,7 @@ export class PeerLink {
     this.open = true;
     this.wasOpen = true;
     clearTimeout(this.#timer);
+    void this.checkPath();
     this.#options.onOpen();
     for (const [name, data] of this.#early.splice(0)) this.#options.onData(name, data);
   }

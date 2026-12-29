@@ -125,11 +125,11 @@ const TYPES = {
 };
 
 /** アプリ向けの API で、同じルームに入る。 */
-async function openRooms(names, types = TYPES) {
+async function openRooms(names, types = TYPES, more = {}) {
   const rooms = [];
   let invite;
   for (const name of names) {
-    const options = { profile: { name, app: "org.example.test" }, types };
+    const options = { profile: { name, app: "org.example.test" }, types, ...more };
     if (invite) rooms.push(await joinRoom(`https://example.org/app/${invite}`, options));
     else {
       const created = await createRoom({ supernode: config.main, ...options });
@@ -149,7 +149,90 @@ async function openRooms(names, types = TYPES) {
 }
 const codeOf = (promise) => promise.then(() => "成功", (e) => e.code);
 
+/** 圧縮や偶然の一致が起きないデータ。 */
+function noise(size) {
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i += 65536) crypto.getRandomValues(bytes.subarray(i, i + 65536));
+  return bytes;
+}
+const digest = async (blob) => new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())).join();
+const path = async (room) => (await room.stats()).map((s) => s.path).join();
+
 const tests = {
+  async "ファイル：5 MB が全員に届き、進み具合が分かり、文字は待たされない"() {
+    const { rooms: [a, b, c] } = await openRooms(["A", "B", "C"]);
+    const files = [];
+    for (const r of [b, c]) r.on("file", (f) => files.push(f));
+    const original = new File([noise(5_000_000)], "写真.png", { type: "image/png" });
+    const progress = new Map();
+    const started = performance.now();
+    await a.sendFile(original, { onProgress: ({ nodeId, ratio }) => progress.set(nodeId, ratio) });
+    await until("知らせが届く", () => files.length === 2);
+    const [f] = files;
+    check(f.name === "写真.png" && f.size === 5_000_000 && f.isImage && !f.direct && f.from.name === "A", "知らせの中身が違う");
+    const seen = [];
+    const blobs = Promise.all(files.map((x) => x.blob({ onProgress: (r) => seen.push(r) })));
+    const asked = performance.now();
+    await a.send("vein.text", { text: "割り込み" });
+    await until("文字が届く", () => b.got("message").length === 1 && c.got("message").length === 1);
+    const text = performance.now() - asked;
+    for (const blob of await blobs) {
+      check(blob.type === "image/png" && (await digest(blob)) === (await digest(original)), "中身が違う");
+    }
+    check(text < 500, `文字に ${text.toFixed(0)}ms かかった`);
+    check(seen.at(-1) === 1 && seen.length === 40, "受信の進み具合が違う");
+    await until("送信の進み具合が分かる", () => progress.get(b.nodeId) === 1 && progress.get(c.nodeId) === 1);
+    return `${((performance.now() - started) / 1000).toFixed(1)} 秒、文字は ${text.toFixed(0)}ms`;
+  },
+
+  async "ファイル：送った人が去っても、ほかの人が持っていれば届く。誰も持たなければ失敗が分かる"() {
+    const { rooms: [a, b, c] } = await openRooms(["A", "B", "C"]);
+    const [forB, forC] = [[], []];
+    b.on("file", (f) => forB.push(f));
+    c.on("file", (f) => forC.push(f));
+    const page = new File(["<script>1</script>"], "a.html", { type: "text/html" });
+    const kept = new File([noise(600_000)], "kept.bin");
+    await a.sendFile(page);
+    await a.sendFile(kept);
+    await a.sendFile(new File([noise(600_000)], "lost.bin"));
+    await a.sendFile(new File([noise(10)], "secret.bin"), { to: b.nodeId });
+    await until("知らせが届く", () => forB.length === 4 && forC.length === 3);
+    check(forB[3].direct && forC.every((f) => f.name !== "secret.bin"), "1 人宛てが、ほかの人に届いた");
+    const html = await forB[0].blob();
+    check(html.type === "application/octet-stream" && !forB[0].isImage && forB[0].mime === "text/html", "HTML として開ける");
+    await forB[1].blob();
+    a.leave();
+    await until("退出が伝わる", () => c.members.length === 1);
+    check((await digest(await forC[1].blob())) === (await digest(kept)), "中身が違う");
+    check((await codeOf(forC[2].blob())) === "file-lost", "失敗が分からない");
+    check((await codeOf(b.sendFile(new File([new Uint8Array(21 * 1024 * 1024)], "x")))) === "too-large", "大きすぎても送れた");
+    check((await codeOf(b.sendFile(new File([], "x")))) === "invalid-data", "空でも送れた");
+    check((await codeOf(b.sendFile(new Blob(["x"])))) === "invalid-data", "名前がなくても送れた");
+  },
+
+  async "ファイル：中継だけでも届き、その間も最新の値と文字が失われない"() {
+    const { rooms: [a, b] } = await openRooms(["A", "B"], TYPES, { relayOnly: true });
+    check((await path(a)) === "relay - relay", "中継を通っていない");
+    const files = [];
+    b.on("file", (f) => files.push(f));
+    const original = new File([noise(1_500_000)], "x.bin");
+    await a.sendFile(original);
+    await until("知らせが届く", () => files.length === 1);
+    const started = performance.now();
+    let sent = 0;
+    const timer = setInterval(() => a.publish("org.example.point", { x: ++sent }), 100);
+    const blob = await files[0].blob();
+    clearInterval(timer);
+    const seconds = (performance.now() - started) / 1000;
+    check((await digest(blob)) === (await digest(original)), "中身が違う");
+    await sleep(300);
+    // 上限（毎秒 500 KB）の 6 割で送る。最初の 300 KB は、すぐに送れる。
+    check(seconds > (1_500_000 - 300_000) / 300_000 - 0.2, `中継の上限に近づきすぎた（${seconds.toFixed(1)} 秒）`);
+    const received = b.got("value").length;
+    check(received >= sent * 0.95, `最新の値が ${sent} 回中 ${received} 回しか届かない`);
+    return `${seconds.toFixed(1)} 秒、最新の値は ${sent} 回中 ${received} 回`;
+  },
+
   async "API：招待で入り、名前が分かり、文字・JSON・バイナリ・1 人宛て・最新の値が届く"() {
     const { rooms: [a, b, c], invite } = await openRooms(["Alice", "ボブ", "Carol"]);
     check(describeInvite(invite).kind === "private" && !describeInvite(invite).exposesIpToStrangers, "招待の説明が違う");

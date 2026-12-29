@@ -16,7 +16,7 @@ import type { Content, Envelope } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
 import type { Identity, Peer } from "../protocol/identity.ts";
 import { formatControl, parseControl } from "./control.ts";
-import type { Control, Numbers } from "./control.ts";
+import type { Control, FileControl, Numbers } from "./control.ts";
 import { Stream } from "./stream.ts";
 
 const SECOND = 1000;
@@ -43,6 +43,7 @@ export interface DeliveryEvents {
   onProfile(from: string, content: Content): void;
   /** 補えなかったメッセージがある。 */
   onGap(from: string, count: number, direct: boolean): void;
+  onFileControl(from: string, control: FileControl): void;
   /** 不正なデータを繰り返し送ってくる隣。 */
   onMisbehavior(neighbor: string): void;
 }
@@ -266,6 +267,12 @@ export class Delivery {
     else await this.#receiveEnvelope(from, neighbor, data);
   }
 
+  /** ほかの処理が見つけた不正も、同じ数に加える。 */
+  countViolation(from: string): void {
+    const neighbor = this.#neighbors.get(from);
+    if (neighbor) this.#violation(from, neighbor);
+  }
+
   async #receiveEnvelope(from: string, neighbor: Neighbor, bytes: Bytes): Promise<void> {
     const envelope = readEnvelope(bytes);
     if (envelope === "malformed") return this.#violation(from, neighbor);
@@ -332,6 +339,7 @@ export class Delivery {
     const control = parseControl(text);
     if (control === "malformed") return this.#violation(from, neighbor);
     if (control === "unknown") return;
+    if (control.type !== "have" && control.type !== "ack") return this.#events.onFileControl(from, control);
     const now = this.#now();
     const member = this.#members.get(from)!;
     if (control.type === "ack") {

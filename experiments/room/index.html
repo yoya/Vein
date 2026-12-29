@@ -35,11 +35,19 @@ async function addNode() {
   box.innerHTML = `<b></b> <span></span><pre></pre>
     <form><select><option value="">全員へ</option></select> <input placeholder="送る文字">
     <button>送る</button> <button type="button">退出</button>
-    <input type="range" title="最新の値"></form>`;
+    <input type="range" title="最新の値">
+    <input type="file" title="画像かファイルを送る"></form>`;
   document.querySelector("#nodes").append(box);
   const [title, status, log, form] = box.children;
-  const [to, text, , leave, slider] = form.elements;
-  const say = (line) => { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; };
+  const [to, text, , leave, slider, picker] = form.elements;
+  /** 後から書き換えられる 1 行を足す。 */
+  const say = (line) => {
+    const row = document.createElement("div");
+    row.textContent = line;
+    log.append(row);
+    log.scrollTop = log.scrollHeight;
+    return row;
+  };
 
   const name = params.get("name") ?? `${/Chrome/.test(navigator.userAgent) ? "Chrome" : "Safari"}-${++count}`;
   const options = {
@@ -77,6 +85,20 @@ async function addNode() {
   });
   room.on("message", ({ from, data, direct }) => say(`${from.name}${direct ? "（自分だけに）" : ""}「${data.text}」`));
   room.on("value", ({ from, data }) => say(`${from.name} のつまみ ${data}`));
+  room.on("file", async (file) => {
+    const line = `${file.from.name}${file.direct ? "（自分だけに）" : ""} のファイル ${file.name}`;
+    const row = say(line);
+    try {
+      const blob = await file.blob({ onProgress: (r) => { row.textContent = `${line} ${Math.round(r * 100)}%`; } });
+      const url = URL.createObjectURL(blob);
+      const shown = document.createElement(file.isImage ? "img" : "a");
+      if (file.isImage) Object.assign(shown, { src: url, alt: file.name, height: 80 });
+      else Object.assign(shown, { href: url, download: file.name, textContent: " 保存" });
+      row.append(shown);
+    } catch (error) {
+      row.textContent = `${line} 受け取れない: ${error.code}`;
+    }
+  });
   room.on("gap", ({ from, count }) => say(`${from.name} の ${count} 通が失われた`));
   room.on("reconnecting", () => { away = true; say("スーパーノードと切れた"); show(); });
   room.on("reconnected", () => { away = false; say("スーパーノードに戻った"); show(); });
@@ -94,6 +116,23 @@ async function addNode() {
     } catch (error) {
       say(`送れない: ${error.code}`);
     }
+  };
+  picker.onchange = async () => {
+    const [file] = picker.files;
+    if (!file) return;
+    const received = new Map();
+    const line = `自分のファイル ${file.name}`;
+    const row = say(line);
+    const onProgress = ({ nodeId, ratio }) => {
+      received.set(room.members.find((m) => m.nodeId === nodeId)?.name, `${Math.round(ratio * 100)}%`);
+      row.textContent = `${line} ${[...received].map((r) => r.join(" ")).join("、")}`;
+    };
+    try {
+      await room.sendFile(file, { onProgress, ...(to.value && { to: to.value }) });
+    } catch (error) {
+      row.textContent = `${line} 送れない: ${error.code}`;
+    }
+    picker.value = "";
   };
   slider.oninput = () => room.publish("org.example.slider", Number(slider.value));
   leave.onclick = () => { clearInterval(timer); room.leave(); box.remove(); };

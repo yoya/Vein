@@ -1,15 +1,26 @@
 // アプリ向けの API。設計は docs/DESIGN.md の 9 章。
 
 import type { Bytes } from "../protocol/bytes.ts";
-import { utf8 } from "../protocol/bytes.ts";
+import { toBase64Url, utf8 } from "../protocol/bytes.ts";
 import { Format, isTypeName } from "../protocol/envelope.ts";
 import type { Content } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
 import type { ErrorCode } from "../protocol/errors.ts";
+import {
+  CHUNK_SIZE,
+  MAX_FILE_NAME,
+  MAX_FILE_SIZE,
+  fileId,
+  hashChunk,
+  isMime,
+  readManifest,
+} from "../protocol/file.ts";
+import type { Manifest } from "../protocol/file.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
-import { createRoomKey, normalizeName, openPrivateRoom } from "../protocol/room.ts";
+import { createRoomKey, isDisplayName, normalizeName, openPrivateRoom } from "../protocol/room.ts";
 import { Delivery } from "./delivery.ts";
+import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
 
 const TICK = 500;
@@ -18,6 +29,9 @@ const PROFILE_WAIT = 5000;
 const MAX_WAITING = 1000;
 const MAX_TEXT_BYTES = 8 * 1024;
 const MAX_LISTED_TYPES = 64;
+const FILE_TYPE = "vein.file";
+/** SVG はスクリプトを含められるので、画像として扱わない。 */
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export interface Profile {
   /** 画面に出す名前。64 文字まで。 */
@@ -54,6 +68,32 @@ export interface Incoming {
   data: unknown;
 }
 
+export interface IncomingFile {
+  from: Member;
+  /** 自分だけに宛てられたもの。 */
+  direct: boolean;
+  name: string;
+  /** 送った人の申告。中身と合っているとは限らない。 */
+  mime: string;
+  size: number;
+  /** 画面に出してよい形式の画像か。 */
+  isImage: boolean;
+  /**
+   * 中身を集める。呼ぶまでは何も受け取らない。
+   * 画像以外の Blob の type は application/octet-stream になる。HTML などが、アプリの権限で動くのを防ぐため。
+   */
+  blob(options?: { onProgress?: (ratio: number) => void }): Promise<Blob>;
+}
+
+export interface SendFileOptions {
+  /** 1 人だけに送る。 */
+  to?: string;
+  /** 相手に見せる名前。File なら省ける。 */
+  name?: string;
+  /** 相手ごとの、受け取った割合（0〜1）。受け取り始めない人の分は呼ばれない。 */
+  onProgress?: (progress: { nodeId: string; ratio: number }) => void;
+}
+
 export interface RoomEvents {
   "member-join": Member;
   "member-leave": Member;
@@ -61,6 +101,8 @@ export interface RoomEvents {
   message: Incoming & { direct: boolean };
   /** publish で送られた、最新の値。 */
   value: Incoming;
+  /** 誰かがファイルか画像を送った。 */
+  file: IncomingFile;
   /** このアプリが扱えない種類。 */
   unknown: { from: Member; type: string; version: number };
   /** 届かずに失われたメッセージの数。 */
@@ -126,6 +168,7 @@ export class Room {
   readonly #blocked = new Set<string>();
   readonly #handlers = new Map<string, Set<(value: never) => void>>();
   #delivery!: Delivery;
+  #files!: Files;
   #mesh!: Mesh;
   #ticker: ReturnType<typeof setInterval> | undefined;
   #left = false;
@@ -174,6 +217,37 @@ export class Room {
     this.#delivery.publish(this.#encode(type, data));
   }
 
+  /** ファイルか画像を送る。20 MB まで。知らせ終わったら終わる。中身は、相手が受け取り始めてから送る。 */
+  async sendFile(file: Blob, { to, name, onProgress }: SendFileOptions = {}): Promise<void> {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    if (file.size > MAX_FILE_SIZE) {
+      throw new VeinError("too-large", `ファイルが大きすぎる（${file.size} バイト、上限 ${MAX_FILE_SIZE} バイト）`);
+    }
+    if (file.size === 0) throw new VeinError("invalid-data", "空のファイルは送れない");
+    const shown = normalizeName(name ?? (file as Partial<File>).name ?? "", MAX_FILE_NAME);
+    if (shown === null) {
+      throw new VeinError("invalid-data", `ファイル名は 1〜${MAX_FILE_NAME} 文字で、制御文字などを含まない`);
+    }
+    if (to !== undefined && !this.#entries.has(to)) throw new VeinError("not-member", "宛先がルームにいない");
+    const chunks: Bytes[] = [];
+    for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+      chunks.push(new Uint8Array(await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer()));
+    }
+    const manifest: Manifest = {
+      name: shown,
+      mime: isMime(file.type) ? file.type : "application/octet-stream",
+      size: file.size,
+      chunks: await Promise.all(chunks.map(hashChunk)),
+      salt: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+    };
+    const body = utf8(JSON.stringify(manifest));
+    const id = await fileId(body);
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#files.share(id, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })));
+    const content = { type: FILE_TYPE, typeVersion: 1, format: Format.Json, body };
+    await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
+  }
+
   /** この人から届くものを、アプリに渡さない。相手には分からない。 */
   block(nodeId: string): void {
     this.#blocked.add(nodeId);
@@ -209,6 +283,7 @@ export class Room {
         onValue: (from, content) => this.#receive("value", from, content, {}),
         onProfile: (from, content) => this.#receiveProfile(from, content),
         onGap: (from, count) => this.#whenKnown(from, (member) => this.#emit("gap", { from: member, count })),
+        onFileControl: (from, control) => this.#files.receive(from, control),
         onMisbehavior: (neighbor) => {
           this.#mesh.drop(neighbor);
           this.#emit("security-error", { nodeId: neighbor, detail: "不正なデータを繰り返し送ってきた" });
@@ -216,7 +291,12 @@ export class Room {
       },
     });
     this.#delivery = delivery;
-    const types = [...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
+    const files = new Files({
+      isMember: (nodeId) => this.#entries.has(nodeId),
+      onViolation: (neighbor) => delivery.countViolation(neighbor),
+    });
+    this.#files = files;
+    const types = [FILE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
     await delivery.setProfile({
       type: "vein.profile",
       typeVersion: 1,
@@ -245,9 +325,20 @@ export class Room {
         clearTimeout(entry?.timer);
         if (entry?.announced) this.#emit("member-leave", entry.member);
       },
-      onLinkOpen: (nodeId, link) => delivery.linkOpened(nodeId, link),
-      onLinkLost: (nodeId) => delivery.linkLost(nodeId),
-      onData: (from, _channel, data) => {
+      onLinkOpen: (nodeId, link) => {
+        delivery.linkOpened(nodeId, link);
+        files.linkOpened(nodeId, link);
+      },
+      onLinkLost: (nodeId) => {
+        delivery.linkLost(nodeId);
+        files.linkLost(nodeId);
+      },
+      onBulkReady: (nodeId) => files.flush(nodeId),
+      onData: (from, channel, data) => {
+        if (channel === "bulk" && typeof data !== "string") {
+          void files.receivePiece(from, new Uint8Array(data));
+          return;
+        }
         void delivery.receive(from, typeof data === "string" ? data : new Uint8Array(data));
       },
       onReconnecting: () => this.#emit("reconnecting", undefined),
@@ -258,12 +349,16 @@ export class Room {
         this.#emit("closed", { reason });
       },
     });
-    this.#ticker = setInterval(() => delivery.tick(), TICK);
+    this.#ticker = setInterval(() => {
+      delivery.tick();
+      files.tick();
+    }, TICK);
   }
 
   #stop(): void {
     this.#left = true;
     clearInterval(this.#ticker);
+    this.#files.stop();
     for (const [nodeId, entry] of this.#entries) {
       clearTimeout(entry.timer);
       this.#delivery.removeMember(nodeId); // 待っている送信を、失敗として終わらせる。
@@ -291,6 +386,7 @@ export class Room {
   }
 
   #receive(event: "message" | "value", from: string, content: Content, extra: { direct?: boolean }): void {
+    if (content.type === FILE_TYPE && event === "message") return this.#receiveFile(from, content, extra.direct!);
     this.#whenKnown(from, (member) => {
       const { type, typeVersion: version } = content;
       const definition = this.#types.get(type);
@@ -306,12 +402,42 @@ export class Room {
     });
   }
 
+  #receiveFile(sender: string, content: Content, direct: boolean): void {
+    const manifest = readManifest(decode(content));
+    if (!manifest) return;
+    const { name, mime, size } = manifest;
+    const isImage = IMAGE_TYPES.has(mime);
+    const fetch = async (onProgress?: (ratio: number) => void) => {
+      const id = await fileId(content.body);
+      if (this.#left) throw new VeinError("left", "ルームを離れた後");
+      const report = (ratio: number) => this.#guard("onProgress", () => onProgress?.(ratio));
+      const chunks = await this.#files.fetch(id, manifest, sender, report);
+      return new Blob(chunks, { type: isImage ? mime : "application/octet-stream" });
+    };
+    let result: Promise<Blob> | undefined;
+    this.#whenKnown(sender, (from) => {
+      this.#emit("file", {
+        from,
+        direct,
+        name,
+        mime,
+        size,
+        isImage,
+        blob: ({ onProgress } = {}) => {
+          result ??= fetch(onProgress);
+          result.catch(() => (result = undefined)); // 失敗したら、もう一度試せる。
+          return result;
+        },
+      });
+    });
+  }
+
   #receiveProfile(nodeId: string, content: Content): void {
     const entry = this.#entries.get(nodeId);
     const data = decode(content) as Record<string, unknown> | null | undefined;
     if (!entry || typeof data !== "object" || data === null) return;
     const { name, app, types } = data;
-    if (typeof name !== "string" || normalizeName(name) !== name) return;
+    if (typeof name !== "string" || !isDisplayName(name)) return;
     if (typeof app !== "string" || !isTypeName(app)) return;
     if (!Array.isArray(types) || types.length > MAX_LISTED_TYPES) return;
     if (!types.every((t) => typeof t === "string" && isTypeName(t))) return;
@@ -342,12 +468,16 @@ export class Room {
 
   #emit<K extends keyof RoomEvents>(event: K, value: RoomEvents[K]): void {
     for (const handler of [...(this.#handlers.get(event) ?? [])]) {
-      try {
-        handler(value as never);
-      } catch (error) {
-        // アプリの誤りで、ほかの人への配送を止めない。
-        console.error(`vein: ${event} の処理中のエラー`, error);
-      }
+      this.#guard(event, () => handler(value as never));
+    }
+  }
+
+  /** アプリの誤りで、ほかの人への配送を止めない。 */
+  #guard(what: string, task: () => void): void {
+    try {
+      task();
+    } catch (error) {
+      console.error(`vein: ${what} の処理中のエラー`, error);
     }
   }
 }
