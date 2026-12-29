@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Vein 中継の試験</title>
+<style>body { font: 16px/1.6 system-ui; margin: 2em; } pre { white-space: pre-wrap; }</style>
+<h1>Vein 中継の試験</h1>
+<p>2 つのブラウザで同じ URL を開き、両方で「始める」を押してください。音は出ません。</p>
+<button id="start">始める</button>
+<pre id="log"></pre>
+<script type="module">
+const log = (text) => { document.querySelector("#log").textContent += text + "\n"; };
+const params = new URLSearchParams(location.search);
+const hold = Number(params.get("hold") ?? 0);
+const mode = params.get("mode") ?? "relay";
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const within = (promise, ms, what) =>
+  Promise.race([promise, sleep(ms).then(() => { throw new Error(`${what} が ${ms / 1000} 秒で終わらない`); })]);
+
+const button = document.querySelector("#start");
+if (!params.has("auto")) await new Promise((resolve) => { button.onclick = resolve; });
+button.disabled = true;
+const audio = new AudioContext();
+audio.resume();
+
+const { id, side, urls, username, password } =
+  await (await fetch("/join" + location.search, { method: "POST" })).json();
+const query = `?id=${id}&side=${side}`;
+log(`組 ${id} の ${side === 0 ? "1 人目。相手を待っています" : "2 人目"}`);
+
+const result = { pair: id, mode, side, browser: navigator.userAgent, ok: false };
+const started = { at: 0 };
+const pc = new RTCPeerConnection({
+  iceTransportPolicy: mode === "relay" ? "relay" : "all",
+  iceServers: [{ urls, username, credential: password }],
+});
+const errors = [];
+pc.onicecandidateerror = (e) => errors.push(`${e.errorCode} ${e.errorText}`);
+// blocked では、直接の経路の候補だけを、繋がらない試験用アドレスに書き換えて渡す。
+const block = (c) => mode === "blocked" && !/ typ relay/.test(c.candidate)
+  ? { ...c.toJSON(), candidate: c.candidate.replace(/^((?:\S+ ){4})\S+/, "$1192.0.2.1") } : c;
+const signal = (data) => fetch("/signal" + query, { method: "POST", body: JSON.stringify(data) });
+
+// DESIGN.md 5 章と同じ 4 つの通り道と、音声トラック。
+const channels = [
+  pc.createDataChannel("ctl", { negotiated: true, id: 0 }),
+  pc.createDataChannel("msg", { negotiated: true, id: 1 }),
+  pc.createDataChannel("bulk", { negotiated: true, id: 2 }),
+  pc.createDataChannel("rt", { negotiated: true, id: 3, ordered: false, maxRetransmits: 0 }),
+];
+const [ctl, msg, bulk, rt] = channels;
+for (const c of channels) c.binaryType = "arraybuffer";
+const opened = Promise.all(channels.map((c) => new Promise((resolve) => { c.onopen = resolve; })));
+
+const tone = audio.createOscillator();
+const destination = audio.createMediaStreamDestination();
+tone.connect(destination);
+tone.start();
+pc.addTrack(destination.stream.getAudioTracks()[0], destination.stream);
+
+const received = { bulk: 0, rt: 0 };
+const TOTAL = 5 * 1024 * 1024;
+const PIECE = 16 * 1024;
+const RT_COUNT = 250;
+msg.onmessage = (e) => msg.send(e.data);
+let echoed;
+const finished = Promise.withResolvers();
+const peerFinished = Promise.withResolvers();
+bulk.onmessage = (e) => {
+  received.bulk += e.data.byteLength;
+  if (received.bulk >= TOTAL) finished.resolve();
+};
+rt.onmessage = () => { received.rt++; };
+ctl.onmessage = (e) => {
+  if (e.data === "done") peerFinished.resolve();
+  else if (e.data.startsWith("ping")) ctl.send("pong" + e.data.slice(4));
+  else echoed?.(e.data);
+};
+
+pc.onicecandidate = (e) => { if (e.candidate) signal({ candidate: block(e.candidate) }); };
+const pending = [];
+(async () => {
+  for (;;) {
+    const messages = await (await fetch("/signal" + query)).json();
+    for (const m of messages) {
+      if (m.hello) {
+        started.at = performance.now();
+        await pc.setLocalDescription(await pc.createOffer());
+        signal({ description: pc.localDescription });
+      } else if (m.description) {
+        started.at ||= performance.now();
+        await pc.setRemoteDescription(m.description);
+        for (const c of pending.splice(0)) await pc.addIceCandidate(c);
+        if (m.description.type === "offer") {
+          await pc.setLocalDescription(await pc.createAnswer());
+          signal({ description: pc.localDescription });
+        }
+      } else if (pc.remoteDescription) {
+        await pc.addIceCandidate(m.candidate);
+      } else {
+        pending.push(m.candidate);
+      }
+    }
+    await sleep(pc.connectionState === "connected" ? 1000 : 100);
+  }
+})().catch((e) => log("仲介のエラー: " + e));
+if (side === 1) signal({ hello: true });
+else await new Promise((resolve) => { const t = setInterval(() => { if (started.at) { clearInterval(t); resolve(); } }, 50); });
+
+try {
+  await within(opened, 30000, "接続");
+  result.connectMs = Math.round(performance.now() - started.at);
+  log(`接続した（${result.connectMs} ミリ秒）`);
+
+  const ping = async () => {
+    const at = performance.now();
+    await within(new Promise((resolve) => { echoed = resolve; ctl.send("ping"); }), 5000, "往復");
+    return performance.now() - at;
+  };
+  const times = [];
+  for (let i = 0; i < 20; i++) times.push(await ping());
+  result.rttMs = +times.sort((a, b) => a - b)[10].toFixed(1);
+
+  const at = performance.now();
+  const sendBulk = (async () => {
+    bulk.bufferedAmountLowThreshold = 64 * 1024;
+    for (let sent = 0; sent < TOTAL; sent += PIECE) {
+      if (bulk.bufferedAmount > 256 * 1024) {
+        await new Promise((resolve) => { bulk.onbufferedamountlow = resolve; });
+      }
+      bulk.send(new Uint8Array(PIECE));
+    }
+  })();
+  const sendRt = (async () => {
+    for (let i = 0; i < RT_COUNT; i++) { rt.send(new Uint8Array(250)); await sleep(20); }
+  })();
+  await within(Promise.all([sendBulk, finished.promise]), 60000, "5 MB の送受信");
+  result.bulkSeconds = +((performance.now() - at) / 1000).toFixed(2);
+  await sendRt;
+  ctl.send("done");
+  await within(peerFinished.promise, 60000, "相手の終了");
+  result.rtReceived = `${received.rt}/${RT_COUNT}`;
+
+  if (hold > 0) {
+    log(`${hold} 秒間、繋がり続けるかを確かめています`);
+    const end = performance.now() + hold * 1000;
+    let worst = 0;
+    while (performance.now() < end) { worst = Math.max(worst, await ping()); await sleep(1000); }
+    result.held = hold;
+    result.worstRttMs = +worst.toFixed(1);
+  }
+
+  const stats = await pc.getStats();
+  const transport = [...stats.values()].find((s) => s.type === "transport");
+  const chosen = stats.get(transport?.selectedCandidatePairId)
+    ?? [...stats.values()].find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
+  const local = stats.get(chosen.localCandidateId);
+  const remote = stats.get(chosen.remoteCandidateId);
+  result.path = `${local.candidateType} - ${remote.candidateType}`;
+  const inbound = [...stats.values()].find((s) => s.type === "inbound-rtp" && s.kind === "audio");
+  result.audioPackets = inbound?.packetsReceived ?? 0;
+  result.audioLost = inbound?.packetsLost ?? 0;
+  result.ok = (result.path === "relay - relay") === (mode !== "direct") && result.audioPackets > 0;
+  if (hold > 0) await sleep(3000);
+} catch (e) {
+  result.error = String(e);
+  result.state = `${pc.iceConnectionState} / ${pc.connectionState}`;
+}
+if (errors.length) result.candidateErrors = [...new Set(errors)];
+log(JSON.stringify(result, null, 2));
+document.title = result.ok ? "成功" : "失敗";
+await fetch("/result", { method: "POST", body: JSON.stringify(result) });
+</script>
+</html>

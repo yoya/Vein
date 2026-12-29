@@ -1,0 +1,27 @@
+{
+  "name": "vein",
+  "version": "0.0.0",
+  "private": true,
+  "description": "スーパーノード付き P2P のリアルタイム共有基盤",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.14"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test \"test/**/*.test.ts\"",
+    "test:browser": "node --disable-warning=ExperimentalWarning --experimental-strip-types test/browser/run.ts",
+    "supernode": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/supernode/main.ts",
+    "try:room": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/room/server.ts",
+    "try:relay": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/relay/server.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}
