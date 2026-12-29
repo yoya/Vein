@@ -69,6 +69,8 @@ export interface TurnOptions {
 export interface TurnCredentials {
   username: string;
   password: string;
+  /** 1 ノードが中継で送れる量の上限。毎秒のバイト数。 */
+  rate: number;
 }
 
 interface Grant {
@@ -132,7 +134,7 @@ export class TurnServer {
     const password = createHmac("sha1", this.#secret).update(username).digest("base64");
     const key = createHash("md5").update(`${username}:${this.#realm}:${password}`).digest();
     this.#grants.set(username, { room, node, key, expiresAt });
-    return { username, password };
+    return { username, password, rate: this.#limits.nodeRate };
   }
 
   /** ルームを離れたノードの認証情報と割り当てを消す。 */

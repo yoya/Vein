@@ -16,7 +16,7 @@ function setup(limits: Partial<HubLimits> = {}) {
   const clock = { now: 1_000_000 };
   const revoked: string[] = [];
   const hub = new Hub({
-    turn: { issue: (r, n) => ({ username: `${r}:${n}`, password: "p" }), revoke: (_r, n) => void revoked.push(n) },
+    turn: { issue: (r, n) => ({ username: `${r}:${n}`, password: "p", rate: 500_000 }), revoke: (_r, n) => void revoked.push(n) },
     turnUrls: ["turn:127.0.0.1:3478"],
     servers: [SERVER],
     limits: { perIp: null, ...limits },

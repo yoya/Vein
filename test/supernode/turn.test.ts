@@ -162,8 +162,8 @@ test("認証しないと 401、正しく認証すると割り当てられる", (
 test("間違った認証情報、他人の nonce、古い nonce を拒否する", () => {
   const s = setup();
   const { username } = s.server.issue("r1", "x");
-  assert.equal(errorCode(s.client("r1", "x", { username, password: "wrong" }).allocate()), 401);
-  assert.equal(errorCode(s.client("r1", "x", { username: "1:none", password: "" }).allocate()), 401);
+  assert.equal(errorCode(s.client("r1", "x", { username, password: "wrong", rate: 1 }).allocate()), 401);
+  assert.equal(errorCode(s.client("r1", "x", { username: "1:none", password: "", rate: 1 }).allocate()), 401);
   const a = s.client("r1", "a");
   const b = s.client("r1", "b");
   a.challenge();

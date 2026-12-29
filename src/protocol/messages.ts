@@ -23,6 +23,8 @@ export interface TurnAccess {
   urls: string[];
   username: string;
   password: string;
+  /** 1 ノードが中継で送れる量の上限。毎秒のバイト数。 */
+  rate: number;
 }
 
 export interface SignalContent {
@@ -174,6 +176,8 @@ function isTurn(value: unknown): boolean {
     Array.isArray(t.urls) &&
     t.urls.every((u) => typeof u === "string" && /^(stun|turns?):/.test(u)) &&
     typeof t.username === "string" &&
-    typeof t.password === "string"
+    typeof t.password === "string" &&
+    typeof t.rate === "number" &&
+    t.rate > 0
   );
 }
