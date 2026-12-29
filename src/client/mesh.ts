@@ -5,7 +5,7 @@ import { fromBase64Url, toBase64Url } from "../protocol/bytes.ts";
 import type { Bytes } from "../protocol/bytes.ts";
 import { VeinError } from "../protocol/errors.ts";
 import type { ErrorCode } from "../protocol/errors.ts";
-import { createIdentity, readPeer } from "../protocol/identity.ts";
+import { readPeer } from "../protocol/identity.ts";
 import type { Identity, Peer } from "../protocol/identity.ts";
 import {
   JOIN_LABEL,
@@ -16,7 +16,6 @@ import {
   signalParts,
 } from "../protocol/messages.ts";
 import type { ClientMessage, Member, TurnAccess } from "../protocol/messages.ts";
-import { openPrivateRoom } from "../protocol/room.ts";
 import type { PrivateRoom } from "../protocol/room.ts";
 import { PeerLink } from "./peer-link.ts";
 import type { ChannelName } from "./peer-link.ts";
@@ -38,9 +37,10 @@ const OFFER_WAIT = 10 * SECOND;
 const RETRY_GUARD = 3 * SECOND;
 
 export interface MeshEvents {
-  onMemberJoin?(nodeId: string): void;
+  /** older は、自分より先にいたか、自分が切れている間に来た人。 */
+  onMemberJoin?(peer: Peer, older: boolean): void;
   onMemberLeave?(nodeId: string): void;
-  onLinkOpen?(nodeId: string): void;
+  onLinkOpen?(nodeId: string, link: PeerLink): void;
   onLinkLost?(nodeId: string): void;
   onData?(from: string, channel: ChannelName, data: string | ArrayBuffer): void;
   /** スーパーノードとの接続が切れた。ノード間の接続は続く。 */
@@ -54,7 +54,8 @@ export interface MeshEvents {
 
 export interface MeshOptions extends MeshEvents {
   supernode: string;
-  roomKey: Bytes;
+  identity: Identity;
+  room: PrivateRoom;
   /** 直接の経路を使わない。試験用。 */
   relayOnly?: boolean;
 }
@@ -63,6 +64,8 @@ interface Remote {
   peer: Peer;
   /** 両側が同時に offer を出さないよう、nodeId の小さい側だけが出す。 */
   offers: boolean;
+  /** 不正なデータを送ってきたので、もう繋がない。 */
+  dropped: boolean;
   /** スーパーノードの名簿に載っているか。 */
   listed: boolean;
   link: PeerLink | undefined;
@@ -93,17 +96,17 @@ export class Mesh {
 
   /** 参加できるまで待つ。できなければ VeinError。 */
   static async join(options: MeshOptions): Promise<Mesh> {
-    const mesh = new Mesh(options, await createIdentity(), await openPrivateRoom(options.roomKey));
+    const mesh = new Mesh(options);
     mesh.#connect();
     await mesh.#first.promise;
     return mesh;
   }
 
-  private constructor(options: MeshOptions, me: Identity, room: PrivateRoom) {
+  private constructor(options: MeshOptions) {
     this.#options = options;
-    this.#me = me;
-    this.#room = room;
-    this.nodeId = me.nodeId;
+    this.#me = options.identity;
+    this.#room = options.room;
+    this.nodeId = options.identity.nodeId;
     this.#watch = setInterval(() => this.#check(), 5 * SECOND);
     document.addEventListener("visibilitychange", this.#onReturn);
     window.addEventListener("online", this.#onReturn);
@@ -126,6 +129,18 @@ export class Mesh {
   /** 選ばれた経路。診断用。 */
   async path(nodeId: string): Promise<string | undefined> {
     return this.#remotes.get(nodeId)?.link?.path();
+  }
+
+  /** この相手とは、もう繋がない。 */
+  drop(nodeId: string): void {
+    const remote = this.#remotes.get(nodeId);
+    if (!remote) return;
+    remote.dropped = true;
+    clearTimeout(remote.timer);
+    const wasOpen = remote.link?.open;
+    remote.link?.close();
+    remote.link = undefined;
+    if (wasOpen) this.#options.onLinkLost?.(nodeId);
   }
 
   leave(): void {
@@ -201,7 +216,7 @@ export class Mesh {
       case "welcome":
         return this.#welcome(message.members, message.turn);
       case "member-join":
-        return this.#addMember(message.member);
+        return this.#addMember(message.member, false);
       case "member-leave":
         return this.#removeMember(message.nodeId);
       case "signal":
@@ -235,10 +250,10 @@ export class Mesh {
       // スーパーノードが再起動すると、名簿は空から始まる。繋がっている相手は、去ったとはみなさない。
       if (!remote.listed && !remote.link?.open) this.#removeMember(nodeId);
     }
-    for (const member of members) await this.#addMember(member);
+    for (const member of members) await this.#addMember(member, true);
   }
 
-  async #addMember(member: Member): Promise<void> {
+  async #addMember(member: Member, older: boolean): Promise<void> {
     const { nodeId } = member;
     const known = this.#remotes.get(nodeId);
     if (known) {
@@ -258,6 +273,7 @@ export class Mesh {
     const remote: Remote = {
       peer,
       offers: this.nodeId < nodeId,
+      dropped: false,
       listed: true,
       link: undefined,
       startedAt: 0,
@@ -265,7 +281,7 @@ export class Mesh {
       timer: undefined,
     };
     this.#remotes.set(nodeId, remote);
-    this.#options.onMemberJoin?.(nodeId);
+    this.#options.onMemberJoin?.(peer, older);
     if (remote.offers) this.#askLink(nodeId, remote);
     else this.#schedule(nodeId, remote, OFFER_WAIT);
   }
@@ -286,7 +302,7 @@ export class Mesh {
   /** 繋がっていない相手との接続を始める。offer を出す側でなければ、相手に頼む。 */
   #askLink(nodeId: string, remote: Remote): void {
     clearTimeout(remote.timer);
-    if (this.#state !== "joined" || remote.link?.open) return; // 戻ったときに、#welcome から始める。
+    if (this.#state !== "joined" || remote.dropped || remote.link?.open) return; // 戻ったときに、#welcome から始める。
     if (remote.offers) {
       // 番号は時刻から作る。相手を一度忘れても、前より小さくならない。
       const n = Math.max((this.#numbers.get(nodeId) ?? 0) + 1, Date.now());
@@ -310,7 +326,7 @@ export class Mesh {
       send: (signal) => this.#sendSignal(nodeId, signal),
       onOpen: () => {
         remote.delay = FIRST_LINK_DELAY;
-        this.#options.onLinkOpen?.(nodeId);
+        this.#options.onLinkOpen?.(nodeId, link);
       },
       onData: (channel, data) => this.#options.onData?.(nodeId, channel, data),
       onLost: () => this.#linkLost(nodeId, remote, link),
@@ -359,7 +375,7 @@ export class Mesh {
       return;
     }
     const signal = parseSignal(body);
-    if (!signal || this.#remotes.get(from) !== remote) return;
+    if (!signal || remote.dropped || this.#remotes.get(from) !== remote) return;
     const { link } = remote;
 
     if (signal.kind === "offer") {

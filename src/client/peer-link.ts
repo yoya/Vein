@@ -7,6 +7,14 @@ import type { TurnAccess } from "../protocol/messages.ts";
 import type { Signal } from "./signals.ts";
 
 const CONNECT_TIMEOUT = 20_000;
+/** 送信待ちの上限。超えて送ると、ブラウザが通り道を閉じることがある。 */
+const MAX_BUFFERED: Record<ChannelName, number> = {
+  ctl: 1024 * 1024,
+  msg: 1024 * 1024,
+  bulk: 256 * 1024,
+  // 最新の値は、たまるほど古くなる。
+  rt: 64 * 1024,
+};
 
 const CHANNELS = {
   ctl: { negotiated: true, id: 0 },
@@ -110,10 +118,10 @@ export class PeerLink {
     });
   }
 
-  /** 送れなければ false。 */
+  /** 切れているか、送信待ちが多ければ false。 */
   send(channel: ChannelName, data: string | Bytes): boolean {
     const target = this.#channels.get(channel)!;
-    if (!this.open || target.readyState !== "open") return false;
+    if (!this.open || target.readyState !== "open" || target.bufferedAmount > MAX_BUFFERED[channel]) return false;
     // 型の上で string と Bytes が別の呼び方になっているため、分けて呼ぶ。
     if (typeof data === "string") target.send(data);
     else target.send(data);

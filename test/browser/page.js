@@ -2,8 +2,9 @@
 
 import { Mesh } from "/src/client/mesh.ts";
 import { fromBase64Url } from "/src/protocol/bytes.ts";
-import { readPeer } from "/src/protocol/identity.ts";
-import { createRoomKey } from "/src/protocol/room.ts";
+import { createRoom, describeInvite, joinRoom } from "/src/client/index.ts";
+import { createIdentity, readPeer } from "/src/protocol/identity.ts";
+import { createRoomKey, openPrivateRoom } from "/src/protocol/room.ts";
 
 const config = await (await fetch("/config")).json();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,8 +55,8 @@ async function join(supernode, roomKey, options = {}) {
   const log = [];
   const data = [];
   const mesh = await Mesh.join({
-    supernode, roomKey, ...options,
-    onMemberJoin: (id) => log.push(`join ${id}`),
+    supernode, identity: await createIdentity(), room: await openPrivateRoom(roomKey), ...options,
+    onMemberJoin: (peer) => log.push(`join ${peer.nodeId}`),
     onMemberLeave: (id) => log.push(`leave ${id}`),
     onLinkOpen: (id) => log.push(`open ${id}`),
     onLinkLost: (id) => log.push(`lost ${id}`),
@@ -118,7 +119,116 @@ async function cross(total, key, options) {
   return path;
 }
 
+const TYPES = {
+  "org.example.point": { version: 2, check: (d) => typeof d?.x === "number" },
+  "org.example.bytes": { version: 1, check: (d) => d instanceof Uint8Array },
+};
+
+/** アプリ向けの API で、同じルームに入る。 */
+async function openRooms(names, types = TYPES) {
+  const rooms = [];
+  let invite;
+  for (const name of names) {
+    const options = { profile: { name, app: "org.example.test" }, types };
+    if (invite) rooms.push(await joinRoom(`https://example.org/app/${invite}`, options));
+    else {
+      const created = await createRoom({ supernode: config.main, ...options });
+      invite = created.invite;
+      rooms.push(created.room);
+    }
+    const room = rooms.at(-1);
+    room.log = [];
+    for (const e of ["member-join", "member-leave", "message", "value", "unknown", "gap", "security-error"]) {
+      room.on(e, (value) => room.log.push({ e, value }));
+    }
+    room.got = (e) => room.log.filter((l) => l.e === e).map((l) => l.value);
+    all.push(room);
+  }
+  await until("全員の名前が分かる", () => rooms.every((r) => r.members.length === names.length - 1));
+  return { rooms, invite };
+}
+const codeOf = (promise) => promise.then(() => "成功", (e) => e.code);
+
 const tests = {
+  async "API：招待で入り、名前が分かり、文字・JSON・バイナリ・1 人宛て・最新の値が届く"() {
+    const { rooms: [a, b, c], invite } = await openRooms(["Alice", "ボブ", "Carol"]);
+    check(describeInvite(invite).kind === "private" && !describeInvite(invite).exposesIpToStrangers, "招待の説明が違う");
+    check(b.members.map((m) => m.name).sort().join() === "Alice,Carol", "名前が違う");
+    check(b.members[0].types.includes("org.example.point"), "扱える種類が分からない");
+    await a.send("vein.text", { text: "こんにちは" });
+    await a.send("org.example.point", { x: 1 });
+    await a.send("org.example.bytes", new Uint8Array([1, 2, 3]));
+    await a.send("vein.text", { text: "あなただけに" }, { to: b.nodeId });
+    check(b.got("message").some((m) => m.direct), "受け取りを待つ前に終わった");
+    a.publish("org.example.point", { x: 9 });
+    await until("届く", () => c.got("message").length >= 3 && c.got("value").length === 1 && b.got("message").length === 4);
+    await sleep(300);
+    check(c.got("message").length === 3, "1 人宛てが、ほかの人に届いた");
+    const [t, p, d] = c.got("message");
+    check(t.from.name === "Alice" && t.data.text === "こんにちは" && !t.direct, "文字が違う");
+    check(p.data.x === 1 && p.version === 2, "JSON が違う");
+    check(d.data instanceof Uint8Array && d.data.join() === "1,2,3", "バイナリが違う");
+    c.block(a.nodeId);
+    await a.send("vein.text", { text: "見えない" });
+    await until("ほかの人には届く", () => b.got("message").length === 5);
+    check(c.got("message").length === 3, "ブロックした人から届いた");
+    a.leave();
+    await until("退出が伝わる", () => b.got("member-leave").length === 1);
+    check(b.got("member-leave")[0].name === "Alice", "退出した人が違う");
+  },
+
+  async "API：知らない種類は知らせるだけ、誤りは理由の分かる例外になる"() {
+    const { rooms: [a] , invite } = await openRooms(["A"]);
+    const b = await joinRoom(invite, { profile: { name: "B", app: "org.example.other" } });
+    all.push(b);
+    const unknown = [];
+    b.on("unknown", (u) => unknown.push(u));
+    await until("相手が分かる", () => a.members.length === 1);
+    await a.send("org.example.point", { x: 1 });
+    await until("知らない種類が分かる", () => unknown.length === 1);
+    check(unknown[0].type === "org.example.point" && unknown[0].version === 2, "種類が違う");
+    const codes = [
+      await codeOf(a.send("org.example.nope", 1)),
+      await codeOf(a.send("org.example.point", { x: "1" })),
+      await codeOf(a.send("vein.text", { text: "" })),
+      await codeOf(a.send("vein.text", { text: "あ".repeat(3000) })),
+      await codeOf(a.send("org.example.bytes", new Uint8Array(17000))),
+      await codeOf(a.send("vein.text", { text: "x" }, { to: "AAAAAAAAAAAAAAAAAAAAAA" })),
+      await codeOf(joinRoom("#vein=x", { profile: { name: "x", app: "x" } })),
+      await codeOf(joinRoom(invite, { profile: { name: "a\nb", app: "x" } })),
+      await codeOf(createRoom({ supernode: config.main, kind: "public", profile: { name: "x", app: "x" } })),
+    ];
+    a.leave();
+    codes.push(await codeOf(a.send("vein.text", { text: "x" })));
+    const expected = "invalid-data,invalid-data,invalid-data,invalid-data,too-large,not-member,invalid-invite,invalid-data,not-supported,left";
+    check(codes.join() === expected, `理由が違う: ${codes}`);
+  },
+
+  async "API：大量に送っても、途中で接続が切れても、欠けず順番どおりに届く"() {
+    const { rooms: [a, b] } = await openRooms(["A", "B"]);
+    const body = new Uint8Array(10_000);
+    const count = 400; // 約 4 MB。送信待ちの上限を超える。
+    const sending = (async () => {
+      for (let i = 0; i < count; i++) {
+        new DataView(body.buffer).setUint32(0, i);
+        await a.send("org.example.bytes", body);
+      }
+    })();
+    await until("届き始める", () => b.got("message").length > 20);
+    let closed = 0;
+    for (const c of connections) {
+      if (c.connectionState !== "connected" || (await readPeer(fromBase64Url(c.owner)))?.nodeId !== a.nodeId) continue;
+      c.close();
+      closed++;
+    }
+    check(closed === 1 && b.got("message").length < count, "送っている途中で切れていない");
+    await sending;
+    await until("全部届く", () => b.got("message").length >= count, 25000);
+    const order = b.got("message").map((m) => new DataView(m.data.buffer, m.data.byteOffset).getUint32(0));
+    check(order.length === count && order.every((n, i) => n === i), "欠けたか、順番が違う");
+    check(b.got("gap").length === 0 && b.got("member-leave").length === 0, "失われたと通知された");
+  },
+
   async "1 ページの全ノードが直接繋がり、すべての通り道で届く"() {
     // WebKit は、1 ページに 6 ノード（接続 30 本）を置くと、多くが繋がらないまま止まる。
     const nodes = await joinMany(config.engine === "webkit" ? 4 : 10, config.main);

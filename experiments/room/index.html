@@ -21,72 +21,89 @@
 </p>
 <div id="nodes"></div>
 <script type="module">
-import { Mesh } from "/src/client/mesh.ts";
-import { formatInvite, parseInvite } from "/src/protocol/invite.ts";
-import { createRoomKey } from "/src/protocol/room.ts";
+import { createRoom, joinRoom } from "/src/client/index.ts";
 
 const { supernode } = await (await fetch("/config")).json();
-const invite = location.hash
-  ? parseInvite(location.href)
-  : { kind: "private", supernode, roomKey: createRoomKey() };
-document.querySelector("#invite").href = `/?nodes=1${formatInvite(invite)}`;
-
-const short = (id) => id.slice(0, 5);
+const params = new URLSearchParams(location.search);
+const TYPES = { "org.example.slider": { version: 1, check: (d) => Number.isFinite(d) } };
+let invite = location.hash || undefined;
+let count = 0;
 
 async function addNode() {
   const box = document.createElement("div");
   box.className = "node";
   box.innerHTML = `<b></b> <span></span><pre></pre>
-    <form><input placeholder="全員に送る文字"> <button>送る</button> <button type="button">退出</button></form>`;
+    <form><select><option value="">全員へ</option></select> <input placeholder="送る文字">
+    <button>送る</button> <button type="button">退出</button>
+    <input type="range" title="最新の値"></form>`;
   document.querySelector("#nodes").append(box);
   const [title, status, log, form] = box.children;
-  const [text, , leave] = form.elements;
+  const [to, text, , leave, slider] = form.elements;
   const say = (line) => { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; };
 
-  let mesh;
-  let away = false;
-  let last = "";
-  const show = async () => {
-    if (!mesh) return;
-    const members = mesh.members;
-    const open = members.filter((id) => mesh.isOpen(id));
-    status.textContent = `相手 ${members.length} 人、接続 ${open.length} 本`;
-    box.className = `node ${away ? "away" : members.length > 0 && open.length === members.length ? "all" : ""}`;
-    const paths = await Promise.all(open.map(async (id) => `${short(id)}: ${await mesh.path(id)}`));
-    if (paths.join() !== last) say("経路 " + ((last = paths.join()) || "なし"));
+  const name = params.get("name") ?? `${/Chrome/.test(navigator.userAgent) ? "Chrome" : "Safari"}-${++count}`;
+  const options = {
+    profile: { name, app: "org.example.experiment" },
+    types: TYPES,
+    relayOnly: params.has("relay"),
   };
+  title.textContent = name;
+  let room;
   try {
-    mesh = await Mesh.join({
-      supernode: invite.supernode,
-      roomKey: invite.roomKey,
-      relayOnly: new URLSearchParams(location.search).has("relay"),
-      onMemberJoin: (id) => { say(`参加 ${short(id)}`); show(); },
-      onMemberLeave: (id) => { say(`退出 ${short(id)}`); show(); },
-      onLinkOpen: show,
-      onLinkLost: (id) => { say(`切断 ${short(id)}`); show(); },
-      onData: (from, channel, data) => say(`${short(from)}「${data}」`),
-      onReconnecting: () => { away = true; say("スーパーノードと切れた"); show(); },
-      onReconnected: () => { away = false; say("スーパーノードに戻った"); show(); },
-      onSecurityError: (detail, id) => say(`警告 ${short(id)}: ${detail}`),
-      onClosed: (reason) => { say(`終了 ${reason}`); form.remove(); },
-    });
+    if (invite) room = await joinRoom(invite, options);
+    else {
+      ({ room, invite } = await createRoom({ supernode, ...options }));
+      document.querySelector("#invite").href = `/?nodes=1${invite}`;
+    }
   } catch (error) {
-    return say(String(error));
+    return say(`参加できない: ${error.code}`);
   }
-  title.textContent = short(mesh.nodeId);
-  show();
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    const sent = mesh.members.filter((id) => mesh.send(id, "msg", text.value));
-    say(`自分「${text.value}」（${sent.length} 人へ）`);
-    text.value = "";
+
+  let away = false;
+  const show = async () => {
+    const paths = await room.stats();
+    status.textContent = `相手 ${room.members.length} 人 ${[...new Set(paths.map((p) => p.path))].filter(Boolean).join("、")}`;
+    const all = paths.length > 0 && paths.every((p) => p.path) && room.members.length === paths.length;
+    box.className = `node ${away ? "away" : all ? "all" : ""}`;
   };
-  leave.onclick = () => { mesh.leave(); box.remove(); };
+  const timer = setInterval(show, 500);
+  room.on("member-join", (m) => {
+    say(`参加 ${m.name}`);
+    to.add(new Option(`${m.name} だけへ`, m.nodeId));
+  });
+  room.on("member-leave", (m) => {
+    say(`退出 ${m.name}`);
+    [...to.options].find((o) => o.value === m.nodeId)?.remove();
+  });
+  room.on("message", ({ from, data, direct }) => say(`${from.name}${direct ? "（自分だけに）" : ""}「${data.text}」`));
+  room.on("value", ({ from, data }) => say(`${from.name} のつまみ ${data}`));
+  room.on("gap", ({ from, count }) => say(`${from.name} の ${count} 通が失われた`));
+  room.on("reconnecting", () => { away = true; say("スーパーノードと切れた"); show(); });
+  room.on("reconnected", () => { away = false; say("スーパーノードに戻った"); show(); });
+  room.on("security-error", ({ detail }) => say(`警告: ${detail}`));
+  room.on("closed", ({ reason }) => { say(`終了 ${reason}`); clearInterval(timer); form.remove(); });
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const target = to.value ? { to: to.value } : {};
+    const line = `自分「${text.value}」`;
+    try {
+      await room.send("vein.text", { text: text.value }, target);
+      say(line + (to.value ? "（相手に届いた）" : ""));
+      text.value = "";
+    } catch (error) {
+      say(`送れない: ${error.code}`);
+    }
+  };
+  slider.oninput = () => room.publish("org.example.slider", Number(slider.value));
+  leave.onclick = () => { clearInterval(timer); room.leave(); box.remove(); };
 }
 
 document.querySelector("#add").onclick = addNode;
 document.querySelector("#drop").onclick = () => fetch("/disconnect", { method: "POST" });
-const count = Math.min(10, Math.max(1, Number(new URLSearchParams(location.search).get("nodes")) || 1));
-for (let i = 0; i < count; i++) addNode();
+const nodes = Math.min(10, Math.max(1, Number(params.get("nodes")) || 1));
+// 最初のノードがルームを作るので、終わるのを待ってから増やす。
+for (let i = 0; i < nodes; i++) await addNode();
+if (invite) document.querySelector("#invite").href = `/?nodes=1${invite}`;
 </script>
 </html>
