@@ -49,17 +49,24 @@ export async function openPrivateRoom(roomKey: Bytes): Promise<PrivateRoom> {
 }
 
 /**
- * 見た目が同じ名前を同じルームにそろえる。使えない名前なら例外を投げる。
- * 制御文字・改行と、文字の向きを変える文字は、一覧の表示を偽装できるので拒否する。
+ * ルームや人の名前をそろえる。使えない名前なら null。
+ * 制御文字・改行と、文字の向きを変える文字は、画面の表示を偽装できるので拒否する。
  */
-export function normalizeRoomName(name: string): string {
+export function normalizeName(name: string): string | null {
   const normalized = name.normalize("NFC").trim();
   const length = [...normalized].length;
-  if (length < 1 || length > MAX_NAME_LENGTH) {
-    throw new VeinError("invalid-room-name", `ルーム名は 1〜${MAX_NAME_LENGTH} 文字`);
-  }
+  if (length < 1 || length > MAX_NAME_LENGTH) return null;
   if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u.test(normalized)) {
-    throw new VeinError("invalid-room-name", "ルーム名に使えない文字がある");
+    return null;
+  }
+  return normalized;
+}
+
+/** 見た目が同じ名前を同じルームにそろえる。使えない名前なら例外を投げる。 */
+export function normalizeRoomName(name: string): string {
+  const normalized = normalizeName(name);
+  if (normalized === null) {
+    throw new VeinError("invalid-room-name", `ルーム名は 1〜${MAX_NAME_LENGTH} 文字で、制御文字などを含まない`);
   }
   return normalized;
 }

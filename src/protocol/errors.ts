@@ -6,6 +6,20 @@ export type ErrorCode =
   | "invalid-room-name"
   /** スーパーノードに繋がらない。 */
   | "unreachable"
+  /** 1 通に収まらない大きさ。 */
+  | "too-large"
+  /** 使えない種類名か、中身。 */
+  | "invalid-data"
+  /** 宛先が、ルームの参加者ではない。 */
+  | "not-member"
+  /** 届いたことを確かめる前に、宛先が去った。 */
+  | "member-left"
+  /** 送信待ちが多すぎる。 */
+  | "busy"
+  /** 自分がルームを離れた後。 */
+  | "left"
+  /** この版では、まだ使えない。 */
+  | "not-supported"
   /** スーパーノードに断られた。 */
   | ErrorReason;
 
