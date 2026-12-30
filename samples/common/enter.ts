@@ -33,7 +33,7 @@ export function button(label: string, onclick: () => void): HTMLButtonElement {
   return Object.assign(document.createElement("button"), { type: "button", textContent: label, onclick });
 }
 
-/** 名前の欄を出し、ルームに入れるまで待つ。app はアプリの名前、types は独自の種類。 */
+/** ルームに入れるまで待つ。名前は、初めて使うスーパーノードでだけ聞く。app はアプリの名前、types は独自の種類。 */
 export async function enterRoom(app: string, types: JoinOptions["types"] = {}): Promise<Room> {
   // 開いたままのページで別の招待を開くと、# の後ろだけが変わり、自動では読み込み直されない。
   addEventListener("hashchange", () => location.reload());
@@ -50,8 +50,6 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   document.body.append(dialog);
   const [title, about, , submit, alert] = dialog.querySelector("form")!.children as unknown as HTMLElement[];
   const name = dialog.querySelector("input")!;
-  // このタブで使った名前がなければ、この端末で最後に使った名前にする。
-  name.value = params.get("name") || sessionStorage.getItem("name") || localStorage.getItem("name") || "";
   title!.textContent = location.hash ? "招待されたルームに入る" : "新しいルームを作る";
   let server = SUPERNODE;
   try {
@@ -59,12 +57,16 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   } catch (error) {
     alert!.textContent = explain(error);
   }
-  about!.textContent = `接続先は ${new URL(server).host} です。参加者には、互いの IP アドレスが見えます。後から入った人には、それまでの会話も見えます。`;
+  const { host } = new URL(server);
+  const known = localStorage.getItem(`name@${host}`);
+  // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
+  name.value = params.get("name") || sessionStorage.getItem("name") || known || localStorage.getItem("name") || "";
+  about!.textContent = `接続先は ${host} です。参加者には、互いの IP アドレスが見えます。後から入った人には、それまでの会話も見えます。`;
   dialog.oncancel = (event) => event.preventDefault();
   dialog.showModal();
 
-  // 一度入った後の読み込み直しなら、聞かずに入る。招待を開いただけでは入らない。
-  let ask = !history.state?.entered;
+  // 初めての接続先には、確かめずに繋がない。招待を開かせるだけで、IP アドレスを知られるため。
+  let ask = !known || params.has("name");
   for (;;) {
     if (ask) await new Promise<void>((resolve) => (dialog.onsubmit = (event) => (event.preventDefault(), resolve())));
     ask = true;
@@ -75,9 +77,14 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       let invite = location.hash;
       if (invite) room = await joinRoom(invite, options);
       else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options }));
-      for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name.value);
-      history.replaceState({ entered: true }, "", location.pathname + location.search + invite);
-      showHeader(room, location.origin + location.pathname + invite);
+      const remember = (name: string) => {
+        for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name);
+        localStorage.setItem(`name@${host}`, name);
+      };
+      remember(name.value);
+      params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
+      history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
+      showHeader(room, location.origin + location.pathname + invite, name.value, remember);
       dialog.remove();
       return room;
     } catch (error) {
@@ -87,7 +94,34 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   }
 }
 
-function showHeader(room: Room, invite: string): void {
+/** 名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
+function askNewName(current: string, change: (name: string) => Promise<void>): void {
+  const dialog = document.createElement("dialog");
+  dialog.innerHTML = `
+    <form>
+      <label>新しい名前 <input required maxlength="64" autocomplete="nickname"></label>
+      <button class="main">変える</button>
+      <p role="alert"></p>
+    </form>`;
+  const input = dialog.querySelector("input")!;
+  input.value = current;
+  dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
+  dialog.onclose = () => dialog.remove();
+  dialog.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await change(input.value);
+      dialog.close();
+    } catch (error) {
+      dialog.querySelector("p")!.textContent = explain(error);
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  input.select();
+}
+
+function showHeader(room: Room, invite: string, name: string, remember: (name: string) => void): void {
   const people = document.createElement("details");
   people.innerHTML = "<summary></summary><ul></ul>";
   const status = document.createElement("span");
@@ -101,6 +135,15 @@ function showHeader(room: Room, invite: string): void {
       prompt("この URL を相手に渡してください", invite);
     }
   });
+  const me = button(name, () =>
+    askNewName(name, async (next) => {
+      await room.setName(next);
+      remember(next);
+      me.textContent = name = next;
+    }),
+  );
+  me.id = "me";
+  me.title = "名前を変える";
   // 別のアプリからも、同じルームに入れる。
   const others = document.createElement("nav");
   for (const [label, folder] of [["チャット", "chat"], ["声", "voice"], ["白板", "board"]] as const) {
@@ -108,7 +151,7 @@ function showHeader(room: Room, invite: string): void {
     const href = `../${folder}/${location.hash}`;
     others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
   }
-  document.querySelector("header")!.replaceChildren(copy, people, others, status);
+  document.querySelector("header")!.replaceChildren(copy, me, people, others, status);
 
   const blocked = new Set<string>();
   const row = ({ nodeId, name }: Member) => {
@@ -129,11 +172,13 @@ function showHeader(room: Room, invite: string): void {
   };
   room.on("member-join", show);
   room.on("member-leave", show);
+  room.on("member-rename", show);
   room.on("reconnecting", () => (status.textContent = "再接続中…"));
   room.on("reconnected", () => (status.textContent = ""));
   room.on("security-error", ({ detail }) => (status.textContent = `警告: ${detail}`));
   room.on("closed", ({ reason }) => {
     show();
+    me.disabled = true;
     status.textContent = explain(reason);
     status.append(" ", button("入り直す", () => location.reload()));
   });

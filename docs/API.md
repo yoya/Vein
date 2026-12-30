@@ -275,6 +275,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `send(type, data, { to }?)` | 確実に、順番どおりに届ける。全員に送るときは、送り始めたら終わる。`to` に ID を渡すと 1 人だけに送り、相手が受け取るまで待つ |
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
+| `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
 | `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
 | `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
@@ -294,6 +295,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 |---|---|---|
 | `member-join` | 参加者 | 誰かが入り、名前が分かった。先にいた人についても起きる。しばらく待っても名前が分からなければ、`name` は空 |
 | `member-leave` | 参加者 | 誰かが去った。通信が切れたままの人は、約 1 分後 |
+| `member-rename` | `{ member, oldName }` | 誰かが名前を変えた。`member.name` は、もう新しい名前になっている |
 | `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
 | `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |
 | `file` | `{ from, name, mime, size, isImage, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |

@@ -718,13 +718,35 @@ const tests = {
     // 自分が送った画像も、前の自分からのものとして受け取り直せる。
     b.find("#log button").click();
     await until("前の画像も戻る", () => b.find("#log img[alt='絵.png']")?.naturalWidth === 320);
-    // 新しいタブで開き直したときのように、タブごとの記憶だけをなくす。
+    // 名前を変える。
+    const rename = (name) => {
+      b.find("dialog input").value = name;
+      b.find("dialog form").requestSubmit();
+    };
+    b.find("#me").click();
+    rename("\u202e");
+    await until("使えない名前を断る", () => b.text("dialog [role=alert]").includes("使えない文字"));
+    rename("Robert");
+    await until("自分の名前が変わる", () => b.text("#me") === "Robert" && !b.find("dialog"));
+    await until("相手にも伝わる", () => a.text("#log").includes("Bob が Robert に名前を変えました"));
+    a.find("summary").click();
+    check(a.text("header ul").includes("Robert"), "一覧の名前が古い");
+    a.find("summary").click();
+    say(b, "改名した");
+    await until("新しい名前で届く", () => /Robert[^]*改名した/.test(a.text("#log")));
+    // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
-    const again = await openChat("", new URL(copied).hash);
-    check(again.find("dialog input").value === "Bob", "前の名前が入っていない");
-    await sleep(500);
-    check(again.find("dialog"), "確かめる前に入った");
+    const again = await openFrame(`/samples/chat/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
+    await until("聞かれずに入る", () => again.text("#me") === "Robert" && a.text("summary") === "自分と 2 人");
     again.frame.remove();
+    // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
+    localStorage.removeItem(`name@${new URL(config.main).host}`);
+    sessionStorage.clear();
+    const first = await openChat("", new URL(copied).hash, "/samples/chat/?");
+    check(first.find("dialog input").value === "Robert", "前の名前が入っていない");
+    await sleep(500);
+    check(first.find("dialog"), "確かめる前に入った");
+    first.frame.remove();
     check(a.find("header").scrollWidth <= 400 && a.find("#compose").scrollWidth <= 400, "横にはみ出した");
     for (const c of [a, b]) c.frame.remove();
   },

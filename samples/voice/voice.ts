@@ -90,6 +90,8 @@ room.on("member-join", ({ nodeId, name }: Member) => {
   people.append(item);
 });
 
+room.on("member-rename", ({ member }) => (rows.get(member.nodeId)!.item.querySelector("b")!.textContent = member.name));
+
 room.on("member-leave", ({ nodeId }) => {
   const row = rows.get(nodeId)!;
   row.source?.disconnect();

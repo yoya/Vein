@@ -113,6 +113,8 @@ export interface SendFileOptions {
 export interface RoomEvents {
   "member-join": Member;
   "member-leave": Member;
+  /** 誰かが名前を変えた。member は、もう新しい名前になっている。 */
+  "member-rename": { member: Member; oldName: string };
   /** send で送られたもの。direct は、自分だけに宛てられたもの。 */
   message: Incoming & { direct: boolean };
   /** publish で送られた、最新の値。 */
@@ -216,6 +218,8 @@ export class Room {
   #ticker: ReturnType<typeof setInterval> | undefined;
   #left = false;
   #voice!: Voice;
+  /** 名前を付けて、紹介を作り直す。 */
+  #introduce!: (name: string) => Promise<void>;
   /** アプリに渡した音声。 */
   #heard = new Map<string, MediaStream>();
 
@@ -250,6 +254,12 @@ export class Room {
     this.#handlers.set(event, handlers);
     handlers.add(handler);
     return () => void handlers.delete(handler);
+  }
+
+  /** 自分の名前を変える。ほかの人には member-rename で伝わる。 */
+  async setName(name: string): Promise<void> {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    await this.#introduce(checkName(name));
   }
 
   /** 確実に、順番どおりに届ける。to を付けると 1 人だけに送り、相手が受け取るまで待つ。 */
@@ -351,8 +361,7 @@ export class Room {
   }
 
   async #start(supernode: string, roomKey: Bytes, { profile, relayOnly, forward }: JoinOptions): Promise<void> {
-    const name = normalizeName(profile.name);
-    if (name === null) throw new VeinError("invalid-data", "名前は 1〜64 文字で、制御文字などを含まない");
+    const name = checkName(profile.name);
     if (!isTypeName(profile.app)) throw new VeinError("invalid-data", "アプリの名前が正しくない");
     const me = await createIdentity();
     const keys = await openPrivateRoom(roomKey);
@@ -397,12 +406,14 @@ export class Room {
       openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
     });
     const types = [FILE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
-    await delivery.setProfile({
-      type: "vein.profile",
-      typeVersion: 1,
-      format: Format.Json,
-      body: utf8(JSON.stringify({ name, app: profile.app, types })),
-    });
+    this.#introduce = (name) =>
+      delivery.setProfile({
+        type: "vein.profile",
+        typeVersion: 1,
+        format: Format.Json,
+        body: utf8(JSON.stringify({ name, app: profile.app, types })),
+      });
+    await this.#introduce(name);
     this.#mesh = await Mesh.join({
       supernode,
       identity: me,
@@ -565,8 +576,10 @@ export class Room {
     const entry = this.#entries.get(nodeId);
     const profile = readProfile(content);
     if (!entry || !profile) return;
+    const oldName = entry.member.name;
     Object.assign(entry.member, profile);
-    this.#announce(nodeId);
+    if (!entry.announced) this.#announce(nodeId);
+    else if (profile.name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
   }
 
   #waitForProfile(nodeId: string, end: number): void {
@@ -637,6 +650,12 @@ export class Room {
 }
 
 /** 電池と通信量を、ほかの人のために使わせない。 */
+function checkName(name: string): string {
+  const result = normalizeName(name);
+  if (result === null) throw new VeinError("invalid-data", "名前は 1〜64 文字で、制御文字などを含まない");
+  return result;
+}
+
 function isMobile(): boolean {
   const { userAgent, maxTouchPoints } = navigator;
   // iPad は、Mac と名乗る。

@@ -69,6 +69,7 @@ room.on("file", (file) => {
 // ---- 出入り ----
 
 room.on("member-join", ({ name }) => addPost("", `${name} がいます`, "note"));
+room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変えました`, "note"));
 room.on("member-leave", ({ name }) => addPost("", `${name} が出ました`, "note"));
 room.on("gap", ({ from, count }) => addPost("", `${from.name} からの ${count} 件が届きませんでした`, "note"));
 room.on("closed", () => compose.remove());

@@ -30,6 +30,8 @@ header details { position: relative; }
 header summary { cursor: pointer; }
 header ul { position: absolute; z-index: 1; margin: 0.5rem 0 0; padding: 0.75rem; list-style: none; min-width: 14rem; max-height: 60dvh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 0.5rem 1.5rem #0003; }
 header ul:empty { display: none; }
+#me { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#me::after { content: " ✎"; color: var(--quiet); }
 header li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; overflow-wrap: anywhere; }
 header li + li { margin-top: 0.5rem; }
 header li button { flex: none; }
@@ -39,4 +41,5 @@ dialog h1 { font-size: 1.2rem; margin: 0; }
 dialog p { color: var(--quiet); font-size: 0.9rem; }
 dialog input { width: 100%; margin: 0.25rem 0 1rem; }
 dialog button { width: 100%; }
+dialog button + button, dialog p + button { margin-top: 0.5rem; }
 [role="alert"], [role="status"] { color: var(--warn); }
