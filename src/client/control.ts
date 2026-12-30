@@ -6,6 +6,27 @@ import { MAX_CHUNKS, isFileId } from "../protocol/file.ts";
 /** nodeId ごとの連番。 */
 export type Numbers = Map<string, number>;
 
+/** 持っている連番の範囲。始まりと終わりを交互に並べる。 */
+export type Ranges = number[];
+
+/** 過去のメッセージのうち、持っていないものが欲しい。設計は docs/DESIGN.md の 7.7。 */
+export interface PastWant {
+  type: "past-want";
+  have: Map<string, Ranges>;
+  /** これより古いもの（ミリ秒）は要らない。 */
+  within: number;
+}
+
+export interface Past {
+  type: "past";
+  /** 送信者の公開鍵と、紹介の封筒。去った人の分も確かめられるように付ける。 */
+  authors: Map<string, { key: string; profile?: string }>;
+  /** 封筒と、受け取ってからの時間（ミリ秒）。時計のずれの影響を受けないよう、時刻では渡さない。 */
+  items: [envelope: string, age: number][];
+  /** まだ続きがある。 */
+  more: boolean;
+}
+
 export type FileControl =
   /** このファイルを集めている。chunks は、もう持っている断片。相手は holds を返す。 */
   | { type: "seek"; file: string; chunks: number[] }
@@ -18,6 +39,8 @@ export type FileControl =
 
 export type Control =
   | FileControl
+  | PastWant
+  | Past
   | {
       type: "have";
       /** 送信者ごとに、どこまで続けて受け取ったか。 */
@@ -59,6 +82,16 @@ export function parseControl(text: string): Control | "malformed" | "unknown" {
     const { type, file, chunk } = c;
     return isFileId(file) && isChunk(chunk) ? { type, file, chunk } : "malformed";
   }
+  if (c.type === "past-want") {
+    const have = readEntries(c.have, isRanges);
+    return have && isAge(c.within) ? { type: "past-want", have, within: c.within } : "malformed";
+  }
+  if (c.type === "past") {
+    const authors = readEntries(c.authors, isAuthor);
+    const { items, more } = c;
+    if (!authors || !Array.isArray(items) || items.length > MAX_ENTRIES || typeof more !== "boolean") return "malformed";
+    return items.every(isPastItem) ? { type: "past", authors, items, more } : "malformed";
+  }
   if (c.type !== "have") return "unknown";
   const messages = readNumbers(c.messages);
   const profiles = readNumbers(c.profiles);
@@ -82,10 +115,33 @@ function isChunk(value: unknown): value is number {
   return isNumber(value) && value < MAX_CHUNKS;
 }
 
+function isAge(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isRanges(value: unknown): value is Ranges {
+  return Array.isArray(value) && value.length % 2 === 0 && value.length <= 2 * MAX_ENTRIES && value.every(isNumber);
+}
+
+function isAuthor(value: unknown): value is { key: string; profile?: string } {
+  if (typeof value !== "object" || value === null) return false;
+  const { key, profile } = value as Record<string, unknown>;
+  return typeof key === "string" && (profile === undefined || typeof profile === "string");
+}
+
+function isPastItem(value: unknown): value is [string, number] {
+  return Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && isAge(value[1]);
+}
+
 function readNumbers(value: unknown): Numbers | null {
+  return readEntries(value, isNumber);
+}
+
+/** nodeId ごとの値。 */
+function readEntries<T>(value: unknown, isValid: (item: unknown) => item is T): Map<string, T> | null {
   if (typeof value !== "object" || value === null) return null;
   const entries = Object.entries(value);
   if (entries.length > MAX_ENTRIES) return null;
-  const valid = entries.every(([id, n]) => id.length === 22 && fromBase64Url(id) !== null && isNumber(n));
-  return valid ? new Map(entries) : null;
+  const valid = entries.every(([id, item]) => id.length === 22 && fromBase64Url(id) !== null && isValid(item));
+  return valid ? new Map(entries as [string, T][]) : null;
 }

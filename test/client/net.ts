@@ -30,6 +30,8 @@ export interface Node {
   messages: Received[];
   values: Received[];
   profiles: Map<string, string>;
+  /** 過去の分。name は、紹介の中身。 */
+  past: (Received & { name: string | undefined })[];
   gaps: { from: string; count: number; direct: boolean }[];
   accused: string[];
   gone: boolean;
@@ -94,12 +96,14 @@ export class Net {
     const identity = await createIdentity();
     const node = {
       id: identity.nodeId, peer: (await readPeer(identity.publicKey))!,
-      messages: [], values: [], profiles: new Map(), gaps: [], accused: [], gone: false,
+      messages: [], past: [], values: [], profiles: new Map(), gaps: [], accused: [], gone: false,
     } as unknown as Node;
     const read = (from: string, c: Content, direct: boolean) =>
       ({ from, body: new TextDecoder().decode(c.body), at: this.now, direct });
     const events: DeliveryEvents = {
       onMessage: (from, c, direct) => void node.messages.push(read(from, c, direct)),
+      onPast: (from, profile, c, at) =>
+        void node.past.push({ ...read(from, c, false), at, name: profile && new TextDecoder().decode(profile.body) }),
       onValue: (from, c) => void node.values.push(read(from, c, false)),
       onProfile: (from, c) => void node.profiles.set(from, read(from, c, false).body),
       onGap: (from, count, direct) => void node.gaps.push({ from, count, direct }),

@@ -66,6 +66,10 @@ export interface Incoming {
   version: number;
   /** JSON の値か、Uint8Array。その種類の check を通っている。形は type で見分ける。 */
   data: any;
+  /** 自分が受け取った時刻。past なら、渡してくれた人が受け取ったという時刻。 */
+  at: Date;
+  /** 自分が参加する前か、離れている間に送られたもの。from は、もうルームにいないことがある。 */
+  past: boolean;
 }
 
 export interface IncomingFile {
@@ -78,6 +82,9 @@ export interface IncomingFile {
   size: number;
   /** 画面に出してよい形式の画像か。 */
   isImage: boolean;
+  /** Incoming と同じ。past のときは、中身を持っている人がもういないことがある。 */
+  at: Date;
+  past: boolean;
   /**
    * 中身を集める。呼ぶまでは何も受け取らない。
    * 画像以外の Blob の type は application/octet-stream になる。HTML などが、アプリの権限で動くのを防ぐため。
@@ -152,6 +159,12 @@ export function describeInvite(invite: string): {
 
 function notSupported(): VeinError {
   return new VeinError("not-supported", "public room は、まだ使えない");
+}
+
+/** 受け取ったものに付ける、中身以外の情報。 */
+interface Arrival {
+  at: Date;
+  past: boolean;
 }
 
 interface Entry {
@@ -281,6 +294,7 @@ export class Room {
       events: {
         onMessage: (from, content, direct) => this.#receive("message", from, content, { direct }),
         onValue: (from, content) => this.#receive("value", from, content, {}),
+        onPast: (from, profile, content, at) => this.#receivePast(from, profile, content, { at: new Date(at), past: true }),
         onProfile: (from, content) => this.#receiveProfile(from, content),
         onGap: (from, count) => this.#whenKnown(from, (member) => this.#emit("gap", { from: member, count })),
         onFileControl: (from, control) => this.#files.receive(from, control),
@@ -386,23 +400,35 @@ export class Room {
   }
 
   #receive(event: "message" | "value", from: string, content: Content, extra: { direct?: boolean }): void {
-    if (content.type === FILE_TYPE && event === "message") return this.#receiveFile(from, content, extra.direct!);
-    this.#whenKnown(from, (member) => {
-      const { type, typeVersion: version } = content;
-      const definition = this.#types.get(type);
-      if (!definition) return this.#emit("unknown", { from: member, type, version });
-      const data = decode(content);
-      let valid = false;
-      try {
-        valid = data !== undefined && definition.check(data, version);
-      } catch {
-        // 検査の関数が想定しない形も、正しくないとみなす。
-      }
-      if (valid) this.#emit(event, { from: member, type, version, data, ...extra } as RoomEvents[typeof event] & never);
-    });
+    const arrival = { at: new Date(), past: false };
+    this.#whenKnown(from, (member) => this.#show(event, member, content, { ...arrival, ...extra }));
   }
 
-  #receiveFile(sender: string, content: Content, direct: boolean): void {
+  #receivePast(nodeId: string, profile: Content | undefined, content: Content, arrival: Arrival): void {
+    if (this.#blocked.has(nodeId)) return;
+    const entry = this.#entries.get(nodeId);
+    const member = entry?.announced
+      ? entry.member
+      : { nodeId, name: "", app: "", types: [], ...(profile && readProfile(profile)) };
+    this.#show("message", member, content, { ...arrival, direct: false });
+  }
+
+  #show(event: "message" | "value", from: Member, content: Content, extra: Arrival & { direct?: boolean }): void {
+    const { type, typeVersion: version } = content;
+    if (type === FILE_TYPE && event === "message") return this.#showFile(from, content, extra);
+    const definition = this.#types.get(type);
+    if (!definition) return this.#emit("unknown", { from, type, version });
+    const data = decode(content);
+    let valid = false;
+    try {
+      valid = data !== undefined && definition.check(data, version);
+    } catch {
+      // 検査の関数が想定しない形も、正しくないとみなす。
+    }
+    if (valid) this.#emit(event, { from, type, version, data, ...extra } as RoomEvents[typeof event] & never);
+  }
+
+  #showFile(from: Member, content: Content, { at, past, direct = false }: Arrival & { direct?: boolean }): void {
     const manifest = readManifest(decode(content));
     if (!manifest) return;
     const { name, mime, size } = manifest;
@@ -411,37 +437,32 @@ export class Room {
       const id = await fileId(content.body);
       if (this.#left) throw new VeinError("left", "ルームを離れた後");
       const report = (ratio: number) => this.#guard("onProgress", () => onProgress?.(ratio));
-      const chunks = await this.#files.fetch(id, manifest, sender, report);
+      const chunks = await this.#files.fetch(id, manifest, from.nodeId, report);
       return new Blob(chunks, { type: isImage ? mime : "application/octet-stream" });
     };
     let result: Promise<Blob> | undefined;
-    this.#whenKnown(sender, (from) => {
-      this.#emit("file", {
-        from,
-        direct,
-        name,
-        mime,
-        size,
-        isImage,
-        blob: ({ onProgress } = {}) => {
-          result ??= fetch(onProgress);
-          result.catch(() => (result = undefined)); // 失敗したら、もう一度試せる。
-          return result;
-        },
-      });
+    this.#emit("file", {
+      from,
+      direct,
+      name,
+      mime,
+      size,
+      isImage,
+      at,
+      past,
+      blob: ({ onProgress } = {}) => {
+        result ??= fetch(onProgress);
+        result.catch(() => (result = undefined)); // 失敗したら、もう一度試せる。
+        return result;
+      },
     });
   }
 
   #receiveProfile(nodeId: string, content: Content): void {
     const entry = this.#entries.get(nodeId);
-    const data = decode(content) as Record<string, unknown> | null | undefined;
-    if (!entry || typeof data !== "object" || data === null) return;
-    const { name, app, types } = data;
-    if (typeof name !== "string" || !isDisplayName(name)) return;
-    if (typeof app !== "string" || !isTypeName(app)) return;
-    if (!Array.isArray(types) || types.length > MAX_LISTED_TYPES) return;
-    if (!types.every((t) => typeof t === "string" && isTypeName(t))) return;
-    Object.assign(entry.member, { name, app, types });
+    const profile = readProfile(content);
+    if (!entry || !profile) return;
+    Object.assign(entry.member, profile);
     this.#announce(nodeId);
   }
 
@@ -480,6 +501,18 @@ export class Room {
       console.error(`vein: ${what} の処理中のエラー`, error);
     }
   }
+}
+
+/** 形が正しくなければ undefined。 */
+function readProfile(content: Content): Omit<Member, "nodeId"> | undefined {
+  const data = decode(content) as Record<string, unknown> | null | undefined;
+  if (typeof data !== "object" || data === null) return undefined;
+  const { name, app, types } = data;
+  if (typeof name !== "string" || !isDisplayName(name)) return undefined;
+  if (typeof app !== "string" || !isTypeName(app)) return undefined;
+  if (!Array.isArray(types) || types.length > MAX_LISTED_TYPES) return undefined;
+  if (!types.every((t) => typeof t === "string" && isTypeName(t))) return undefined;
+  return { name, app, types };
 }
 
 /** 正しい JSON でなければ undefined。 */

@@ -56,7 +56,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   } catch (error) {
     alert!.textContent = explain(error);
   }
-  about!.textContent = `接続先は ${new URL(server).host} です。参加者には、互いの IP アドレスが見えます。`;
+  about!.textContent = `接続先は ${new URL(server).host} です。参加者には、互いの IP アドレスが見えます。後から入った人には、それまでの会話も見えます。`;
   dialog.oncancel = (event) => event.preventDefault();
   dialog.showModal();
 

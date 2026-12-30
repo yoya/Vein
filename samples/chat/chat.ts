@@ -10,7 +10,7 @@ const room = await enterRoom("org.example.chat");
 
 // ---- 文字 ----
 
-room.on("message", ({ from, data }) => addPost(from.name, data.text));
+room.on("message", ({ from, data, at }) => addPost(from.name, data.text, "", at));
 
 compose.onsubmit = async (event) => {
   event.preventDefault();
@@ -19,7 +19,7 @@ compose.onsubmit = async (event) => {
     const sending = room.send("vein.text", { text: text.value });
     text.value = "";
     await sending;
-    if (room.members.length === 0) post.append("（まだ自分だけなので、誰にも届いていません）");
+    if (room.members.length === 0) post.append("（まだ自分だけです。後から来た人に届きます）");
   } catch (error) {
     post.append(`（${explain(error)}）`);
   }
@@ -44,14 +44,14 @@ image.onchange = async () => {
         progress.textContent = ratio < 1 ? `送信中 ${percent(ratio)}` : `${done} 人に届きました`;
       },
     });
-    if (room.members.length === 0) progress.textContent = "まだ自分だけなので、誰にも届いていません";
+    if (room.members.length === 0) progress.textContent = "まだ自分だけです。後から来た人に届きます";
   } catch (error) {
     progress.textContent = explain(error);
   }
 };
 
 room.on("file", (file) => {
-  const post = addPost(file.from.name, "");
+  const post = addPost(file.from.name, "", "", file.at);
   const receive = async () => {
     try {
       const blob = await file.blob({ onProgress: (ratio) => (post.textContent = `${file.name} 受信中 ${percent(ratio)}`) });
@@ -61,7 +61,8 @@ room.on("file", (file) => {
       post.append(button("もう一度", receive));
     }
   };
-  if (file.isImage) receive();
+  // 過去の画像は、一度にたくさん届くことがあるので、選んでもらう。
+  if (file.isImage && !file.past) receive();
   else post.append(`${file.name} `, button(`受け取る（${Math.ceil(file.size / 1000)} KB）`, receive));
 });
 
@@ -74,17 +75,22 @@ room.on("closed", () => compose.remove());
 
 // ---- 表示 ----
 
-/** 1 件を足し、中身の入れ物を返す。相手の文字は、HTML として扱わない。 */
-function addPost(name: string, content: string, kind = ""): HTMLElement {
+/** 1 件を時刻の順に足し、中身の入れ物を返す。相手の文字は、HTML として扱わない。 */
+function addPost(name: string, content: string, kind = "", at = new Date()): HTMLElement {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
   const item = document.createElement("li");
   item.className = kind;
   if (kind !== "note") item.innerHTML = "<b></b> <time></time><p></p>";
   const [who, time, body = item] = item.children as unknown as HTMLElement[];
   if (who) who.textContent = name;
-  if (time) time.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (time) {
+    const today = at.toDateString() === new Date().toDateString();
+    time.textContent = at.toLocaleString([], { ...(!today && { month: "numeric", day: "numeric" }), hour: "2-digit", minute: "2-digit" });
+  }
   body.textContent = content;
-  log.append(item);
+  item.dataset.at = String(at.getTime());
+  const next = [...log.children].find((other) => Number((other as HTMLElement).dataset.at) > at.getTime());
+  log.insertBefore(item, next ?? null);
   // 過去の発言を読んでいるときは、動かさない。
   if (atBottom || kind === "mine") log.scrollTop = log.scrollHeight;
   return body;

@@ -2,6 +2,7 @@
 // WebRTC には触れず、Link だけを使う。時計も外から渡せるので、多数のノードを仮想の回線で試せる。
 
 import type { Bytes } from "../protocol/bytes.ts";
+import { fromBase64Url } from "../protocol/bytes.ts";
 import {
   Kind,
   MAX_ENVELOPE_SIZE,
@@ -14,9 +15,11 @@ import {
 } from "../protocol/envelope.ts";
 import type { Content, Envelope } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
+import { readPeer } from "../protocol/identity.ts";
 import type { Identity, Peer } from "../protocol/identity.ts";
 import { formatControl, parseControl } from "./control.ts";
-import type { Control, FileControl, Numbers } from "./control.ts";
+import type { Control, FileControl, Numbers, Past } from "./control.ts";
+import { History, MAX_PAST_AGE } from "./history.ts";
 import { Stream } from "./stream.ts";
 
 const SECOND = 1000;
@@ -31,6 +34,15 @@ const HAVE_FRESH = HAVE_INTERVAL + 1 * SECOND;
 const VALUE_INTERVAL = SECOND / 10;
 const MAX_VALUE_TYPES = 64;
 const MAX_VIOLATIONS = 20;
+/** 過去の分を聞く人数。1 人が隠しても、ほかの人から届く。 */
+const PAST_SOURCES = 3;
+const PAST_TIMEOUT = 10 * SECOND;
+/** 全員の始点が決まるのを待つ時間。決まれば、過去の分と、これから届く分を取り違えない。 */
+const PAST_WAIT = 3 * SECOND;
+/** 失われた分を過去の分で補うために、聞き直す間隔。 */
+const PAST_RETRY = 30 * SECOND;
+/** 1 つの接続で渡す回数。いっぱいの履歴でも足りる。繰り返し頼んで、負担をかけるのを防ぐ。 */
+const MAX_PAST_PAGES = 600;
 
 export interface Link {
   /** 送れなければ false。後で送り直す。 */
@@ -39,6 +51,8 @@ export interface Link {
 
 export interface DeliveryEvents {
   onMessage(from: string, content: Content, direct: boolean): void;
+  /** 参加する前か、離れている間に送られたもの。もういない人の分もある。at は、渡した人が受け取ったという時刻。 */
+  onPast(from: string, profile: Content | undefined, content: Content, at: number): void;
   onValue(from: string, content: Content): void;
   onProfile(from: string, content: Content): void;
   /** 補えなかったメッセージがある。 */
@@ -66,6 +80,10 @@ interface Held {
   at: number;
 }
 
+interface Received extends Envelope {
+  bytes: Bytes;
+}
+
 interface Outgoing extends Held {
   resolve(): void;
   reject(error: Error): void;
@@ -73,8 +91,8 @@ interface Outgoing extends Held {
 
 interface Member {
   peer: Peer;
-  messages: Stream<Envelope>;
-  direct: Stream<Envelope>;
+  messages: Stream<Received>;
+  direct: Stream<Received>;
   /** 種類ごとの、最後に受け取った連番。 */
   values: Map<string, number>;
   profile: Held | undefined;
@@ -94,6 +112,8 @@ interface Neighbor {
   lastHaveAt: number;
   lastAck: number;
   violations: number;
+  /** 渡した過去の分の回数。 */
+  pastPages: number;
 }
 
 export class Delivery {
@@ -117,6 +137,12 @@ export class Delivery {
   readonly #directDone = new Map<string, number>();
   /** 去った人から、どこまで受け取ったか。画面を閉じていた人などは、同じ nodeId で続きの番号から戻る。 */
   readonly #departed = new Map<string, { messages: number | undefined; direct: number | undefined }>();
+  readonly #history = new History();
+  /** 過去の分を、これから聞く相手。 */
+  #pastSources: string[] = [];
+  #pastLeft = PAST_SOURCES;
+  #pastFrom = -Infinity;
+  #asking: { nodeId: string; at: number; reading: boolean } | undefined;
   readonly #values = new Map<string, Content>();
   #valueAt = -Infinity;
   #valueTimer = false;
@@ -141,7 +167,9 @@ export class Delivery {
     const before = this.#departed.get(peer.nodeId);
     this.#departed.delete(peer.nodeId);
     const resume = (upTo: number | undefined, start?: number) =>
-      upTo === undefined ? new Stream<Envelope>(start) : new Stream<Envelope>(upTo, true);
+      upTo === undefined ? new Stream<Received>(start) : new Stream<Received>(upTo, true);
+    if (before) this.#pastLeft = PAST_SOURCES; // 離れている間の分を、聞き直す。
+    if (older || before) this.#pastSources.push(peer.nodeId);
     this.#members.set(peer.nodeId, {
       peer,
       messages: resume(before?.messages, older ? undefined : 0),
@@ -159,6 +187,8 @@ export class Delivery {
     if (!member) return;
     this.#members.delete(nodeId);
     this.#departed.set(nodeId, { messages: member.messages.upTo, direct: member.direct.upTo });
+    if (member.profile) this.#history.setProfile(nodeId, member.profile.bytes);
+    this.#pastSources = this.#pastSources.filter((id) => id !== nodeId);
     this.linkLost(nodeId);
     const held = this.#held.get(nodeId);
     if (held) this.#heldBytes -= held.bytes;
@@ -179,7 +209,9 @@ export class Delivery {
       lastHaveAt: -Infinity,
       lastAck: -1,
       violations: 0,
+      pastPages: 0,
     };
+    if (this.#pastFrom === -Infinity) this.#pastFrom = this.#now() + PAST_WAIT;
     this.#neighbors.set(nodeId, neighbor);
     // 名前が分かるよう、ほかの何よりも先に送る。
     if (this.#profile) this.#sendHeld(neighbor, this.#profile);
@@ -188,6 +220,10 @@ export class Delivery {
 
   linkLost(nodeId: string): void {
     this.#neighbors.delete(nodeId);
+    if (this.#asking?.nodeId === nodeId) {
+      this.#asking = undefined;
+      if (this.#members.has(nodeId)) this.#pastSources.push(nodeId); // 繋ぎ直したら、続きを聞く。
+    }
   }
 
   // ---- 送る ----
@@ -200,6 +236,7 @@ export class Delivery {
       const bytes = await seal(this.#me, this.#roomId, { ...content, kind: Kind.Message, maxHops: MAX_HOPS, seq });
       this.#sent = seq;
       const held = this.#hold(this.#me.nodeId, seq, bytes);
+      this.#history.add(this.#me.nodeId, this.#me.publicKey, seq, bytes, this.#now());
       for (const neighbor of this.#neighbors.values()) this.#sendHeld(neighbor, held);
     });
   }
@@ -254,7 +291,10 @@ export class Delivery {
     for (const [nodeId, member] of this.#members) {
       for (const direct of [false, true]) {
         const { missed, ready } = (direct ? member.direct : member.messages).tick(now);
-        if (missed > 0) this.#events.onGap(nodeId, missed, direct);
+        if (missed > 0) {
+          this.#events.onGap(nodeId, missed, direct);
+          if (!direct) this.#askAgain();
+        }
         this.#deliver(nodeId, ready, direct);
       }
     }
@@ -263,6 +303,9 @@ export class Delivery {
       this.#sendAck(nodeId, neighbor);
       this.#repair(nodeId, neighbor, false);
     }
+    this.#history.expire(now);
+    if (this.#asking && !this.#asking.reading && this.#asking.at + PAST_TIMEOUT <= now) this.#asking = undefined;
+    this.#askPast();
   }
 
   // ---- 受け取る ----
@@ -270,7 +313,7 @@ export class Delivery {
   async receive(from: string, data: string | Bytes): Promise<void> {
     const neighbor = this.#neighbors.get(from);
     if (!neighbor) return;
-    if (typeof data === "string") this.#receiveControl(from, neighbor, data);
+    if (typeof data === "string") await this.#receiveControl(from, neighbor, data);
     else await this.#receiveEnvelope(from, neighbor, data);
   }
 
@@ -305,7 +348,7 @@ export class Delivery {
     const others = this.relay && envelope.hops < envelope.maxHops ? [...this.#neighbors.values()] : [];
     switch (kind) {
       case Kind.Message: {
-        const ready = member.messages.push(seq, envelope, now);
+        const ready = member.messages.push(seq, { ...envelope, bytes }, now);
         if (!ready) return; // 多すぎるので捨てる。受け取ったと言わないので、後でまた届く。
         const held = this.#hold(sender, seq, next);
         neighbor.sent.add(held);
@@ -313,7 +356,7 @@ export class Delivery {
         return this.#deliver(sender, ready, false);
       }
       case Kind.Direct:
-        return this.#deliver(sender, member.direct.push(seq, envelope, now) ?? [], true);
+        return this.#deliver(sender, member.direct.push(seq, { ...envelope, bytes }, now) ?? [], true);
       case Kind.Value:
         if (!member.values.has(envelope.type) && member.values.size >= MAX_VALUE_TYPES) return;
         member.values.set(envelope.type, seq);
@@ -342,10 +385,17 @@ export class Delivery {
     }
   }
 
-  #receiveControl(from: string, neighbor: Neighbor, text: string): void {
+  async #receiveControl(from: string, neighbor: Neighbor, text: string): Promise<void> {
     const control = parseControl(text);
     if (control === "malformed") return this.#violation(from, neighbor);
     if (control === "unknown") return;
+    if (control.type === "past") return this.#receivePast(from, neighbor, control);
+    if (control.type === "past-want") {
+      if (++neighbor.pastPages > MAX_PAST_PAGES) return;
+      const profile = (id: string) => (id === this.#me.nodeId ? this.#profile : this.#members.get(id)?.profile)?.bytes;
+      neighbor.link.send("ctl", formatControl(this.#history.page(control, this.#now(), profile)));
+      return;
+    }
     if (control.type !== "have" && control.type !== "ack") return this.#events.onFileControl(from, control);
     const now = this.#now();
     const member = this.#members.get(from)!;
@@ -378,10 +428,96 @@ export class Delivery {
     // 始点が決まったことをすぐ伝え、参加してから繋がるまでの間に送られた分を、待たずにもらう。
     if (first) this.#sendHave(neighbor);
     this.#repair(from, neighbor, first);
+    this.#askPast();
   }
 
-  #deliver(from: string, ready: Envelope[], direct: boolean): void {
-    for (const envelope of ready) this.#events.onMessage(from, envelope, direct);
+  #deliver(from: string, ready: Received[], direct: boolean): void {
+    for (const envelope of ready) {
+      const member = this.#members.get(from);
+      if (!member) return; // アプリが、1 つ前のものを受けてルームを離れた。
+      // 参加の知らせより先に、過去の分として届いていることがある。
+      if (!direct && !this.#history.add(from, member.peer.publicKey, envelope.seq, envelope.bytes, this.#now())) continue;
+      this.#events.onMessage(from, envelope, direct);
+    }
+  }
+
+  // ---- 過去の分 ----
+
+  /** 1 人ずつ聞く。一度に全員に聞くと、同じものが重なって届く。 */
+  #askPast(): void {
+    if (this.#asking || this.#pastLeft === 0) return;
+    const next = this.#pastSources.find((id) => this.#neighbors.has(id));
+    if (next === undefined) return;
+    const unsettled = [...this.#members.values()].some((m) => m.messages.upTo === undefined);
+    if (unsettled && this.#now() < this.#pastFrom) return;
+    this.#pastSources = this.#pastSources.filter((id) => id !== next);
+    this.#sendPastWant(next);
+  }
+
+  #sendPastWant(nodeId: string): void {
+    this.#asking = { nodeId, at: this.#now(), reading: false };
+    this.#neighbors.get(nodeId)?.link.send("ctl", formatControl(this.#history.want(this.#now())));
+  }
+
+  #askAgain(): void {
+    if (this.#now() < this.#pastFrom + PAST_RETRY) return;
+    this.#pastFrom = this.#now();
+    this.#pastLeft = PAST_SOURCES;
+    this.#pastSources = [...this.#neighbors.keys()];
+  }
+
+  async #receivePast(from: string, neighbor: Neighbor, past: Past): Promise<void> {
+    const asking = this.#asking;
+    // 頼んでいないか、待つのをやめた後に届いたもの。
+    if (asking?.nodeId !== from || asking.reading) return;
+    asking.reading = true;
+    const added = await this.#readPast(past);
+    if (added === null) this.#violation(from, neighbor);
+    if (this.#asking !== asking) return;
+    this.#asking = undefined;
+    // 新しいものが何もなければ、続けても終わらない。
+    if (past.more && added) return this.#sendPastWant(from);
+    if (added !== null) this.#pastLeft--;
+    this.#askPast();
+  }
+
+  /** 加えた数を返す。偽物が混ざっていれば null。 */
+  async #readPast({ authors, items }: Past): Promise<number | null> {
+    const peers = new Map<string, { peer: Peer; profile: Content | undefined; bytes: Bytes | undefined }>();
+    for (const [nodeId, { key, profile }] of authors) {
+      const publicKey = fromBase64Url(key);
+      const peer = publicKey && (await readPeer(publicKey));
+      if (peer?.nodeId !== nodeId) return null;
+      const bytes = profile === undefined ? undefined : fromBase64Url(profile);
+      if (bytes === null) return null;
+      const intro = bytes && readEnvelope(bytes);
+      if (intro !== undefined) {
+        if (typeof intro === "string" || intro.kind !== Kind.Profile || intro.sender !== nodeId) return null;
+        if (!(await verifyEnvelope(peer, this.#roomId, bytes!))) return null;
+      }
+      peers.set(nodeId, { peer, profile: intro, bytes });
+    }
+    let added = 0;
+    for (const [text, age] of items) {
+      const bytes = fromBase64Url(text);
+      const envelope = bytes && readEnvelope(bytes);
+      // 1 人宛てのものなどを、過去の分として見せようとしている。
+      if (!envelope || typeof envelope === "string" || envelope.kind !== Kind.Message) return null;
+      const { sender, seq } = envelope;
+      const author = peers.get(sender);
+      if (!author) return null;
+      if (sender === this.#me.nodeId || age >= MAX_PAST_AGE || this.#history.has(sender, seq)) continue;
+      if (!(await verifyEnvelope(author.peer, this.#roomId, bytes!))) return null;
+      // これから届く分は、順番どおりに渡すほうに任せる。
+      const member = this.#members.get(sender);
+      if (member && (member.messages.upTo === undefined || seq > member.messages.upTo)) continue;
+      const at = this.#now() - age;
+      if (!this.#history.add(sender, author.peer.publicKey, seq, bytes!, at)) continue;
+      if (author.bytes) this.#history.setProfile(sender, author.bytes);
+      added++;
+      this.#events.onPast(sender, author.profile, envelope, at);
+    }
+    return added;
   }
 
   #violation(from: string, neighbor: Neighbor): void {
