@@ -20,9 +20,10 @@ export class Stream<T extends Item> {
   #claim: number | undefined;
   #waitingSince: number | undefined;
 
-  /** start は、最初から始点が分かっているときに渡す。 */
-  constructor(start?: number) {
+  /** start は、最初から始点が分かっているときに渡す。resumed なら、前に渡した続きなので、始点を変えない。 */
+  constructor(start?: number, resumed = false) {
     this.upTo = start;
+    this.#delivered = resumed;
   }
 
   has(seq: number): boolean {

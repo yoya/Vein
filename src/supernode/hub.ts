@@ -17,8 +17,6 @@ import type { TurnCredentials } from "./turn.ts";
 
 const SECOND = 1000;
 const JOIN_DEADLINE = 10 * SECOND;
-/** 切断されたノードを、参加中として扱い続ける時間。 */
-const REJOIN_GRACE = 60 * SECOND;
 const ALIVE_INTERVAL = 20 * SECOND;
 const ALIVE_DEADLINE = 3 * ALIVE_INTERVAL;
 const MESSAGE_RATE = 50;
@@ -27,6 +25,8 @@ const MESSAGE_BURST = 400;
 export interface HubLimits {
   roomMembers: number;
   nodes: number;
+  /** 切断されたノードを、参加中として扱い続ける時間。 */
+  rejoinGrace: number;
   /** 1 つの IP からの上限。null なら制限しない（手元用。全ノードが同じ IP になるため）。 */
   perIp: { connections: number; joinsPerMinute: number } | null;
 }
@@ -35,6 +35,7 @@ export const DEFAULT_HUB_LIMITS: HubLimits = {
   // ピアリレーができるまでは、全員が直接繋がれる人数にとどめる。
   roomMembers: 10,
   nodes: 300,
+  rejoinGrace: 60 * SECOND,
   perIp: { connections: 20, joinsPerMinute: 30 },
 };
 
@@ -112,7 +113,7 @@ export class Hub {
     }
     for (const room of this.#rooms.values()) {
       for (const p of room.participants.values()) {
-        if (p.lostAt !== undefined && p.lostAt + REJOIN_GRACE <= now) this.#remove(room, p);
+        if (p.lostAt !== undefined && p.lostAt + this.#limits.rejoinGrace <= now) this.#remove(room, p);
       }
     }
     this.#joins.sweep(now);

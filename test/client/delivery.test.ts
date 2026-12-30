@@ -308,3 +308,46 @@ test("同じものが 2 人の隣から同時に届いても、1 回だけ渡す
   assert.equal(b.values.length, 1);
   assert.deepEqual(b.gaps, []);
 });
+
+test("画面を閉じるなどで、去ったとみなされた人が戻っても、重複せず、続きから届く", async () => {
+  for (const away of [30_000, 150_000]) {
+    const net = new Net(1);
+    const [phone, b, c] = await mesh(net, 3) as [Node, Node, Node];
+    const both = async (n: number) => {
+      await phone.delivery.send(text(`p${n}`));
+      await b.delivery.send(text(`b${n}`));
+    };
+    for (const n of [1, 2, 3]) await both(n);
+    void phone.delivery.sendTo(b.id, text("1 人宛て 1"));
+    await net.run(1000);
+    // 残った人だけが、去ったとみなす。
+    for (const other of [b, c]) {
+      net.cut(phone, other);
+      other.delivery.removeMember(phone.id);
+    }
+    await net.run(1000);
+    await both(4);
+    await net.run(away);
+    for (const other of [b, c]) {
+      other.delivery.addMember(phone.peer, false);
+      net.link(phone, other);
+    }
+    await net.run(1000);
+    await both(5);
+    const direct = phone.delivery.sendTo(b.id, text("1 人宛て 2"));
+    await net.run(15_000);
+    await direct;
+    // 2 分を過ぎると、離れている間の分は残っていない。失われたことは分かる。
+    const kept = away < 120_000;
+    const expected = (x: string) => (kept ? [1, 2, 3, 4, 5] : [1, 2, 3, 5]).map((n) => `${x}${n}`);
+    const lost = kept ? [] : [1];
+    for (const n of [b, c]) {
+      const got = n.messages.filter((m) => m.from === phone.id && !m.direct).map((m) => m.body);
+      assert.deepEqual(got, expected("p"));
+      assert.deepEqual(n.gaps.filter((g) => g.from === phone.id).map((g) => g.count), lost);
+    }
+    assert.deepEqual(bodies(phone, b), expected("b"));
+    assert.deepEqual(phone.gaps.map((g) => g.count), lost);
+    assert.deepEqual(b.messages.filter((m) => m.direct).map((m) => m.body), ["1 人宛て 1", "1 人宛て 2"]);
+  }
+});

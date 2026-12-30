@@ -7,6 +7,10 @@ import type { TurnAccess } from "../protocol/messages.ts";
 import type { Signal } from "./signals.ts";
 
 const CONNECT_TIMEOUT = 20_000;
+/** 生きているかを確かめて、返事を待つ時間。中継の混雑で遅れることもあるので、短くしすぎない。 */
+const PROBE_TIMEOUT = 4_000;
+const PING = "ping";
+const PONG = "pong";
 /** 送信待ちの上限。超えて送ると、ブラウザが通り道を閉じることがある。 */
 const MAX_BUFFERED: Record<ChannelName, number> = {
   ctl: 1024 * 1024,
@@ -52,6 +56,7 @@ export class PeerLink {
   readonly #pc: RTCPeerConnection;
   readonly #channels = new Map<ChannelName, RTCDataChannel>();
   readonly #timer: ReturnType<typeof setTimeout>;
+  #probe: ReturnType<typeof setTimeout> | undefined;
   #offer: string | undefined;
   #described = false;
   #candidates: Signal[] = [];
@@ -85,6 +90,7 @@ export class PeerLink {
       channel.onclose = () => this.#lost();
       channel.onmessage = ({ data }) => {
         if (this.#closed) return;
+        if (name === "ctl" && (data === PING || data === PONG)) return this.#receiveProbe(data);
         if (this.open) options.onData(name, data);
         else this.#early.push([name, data]);
       };
@@ -143,11 +149,22 @@ export class PeerLink {
     return true;
   }
 
+  /**
+   * 相手に届くかを確かめる。返事がなければ、切れたものとして扱う。
+   * ブラウザが切断に気付くまで、数十秒かかることがあるため。
+   */
+  probe(): void {
+    if (!this.open || this.#probe !== undefined) return;
+    this.#probe = setTimeout(() => this.#lost(), PROBE_TIMEOUT);
+    this.send("ctl", PING);
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
     this.open = false;
     clearTimeout(this.#timer);
+    clearTimeout(this.#probe);
     this.#pc.close();
   }
 
@@ -168,6 +185,15 @@ export class PeerLink {
       all.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
     const type = (id: unknown) => stats.get(id as string)?.candidateType;
     return pair && `${type(pair.localCandidateId)} - ${type(pair.remoteCandidateId)}`;
+  }
+
+  #receiveProbe(data: string): void {
+    if (data === PING) {
+      this.send("ctl", PONG);
+      return;
+    }
+    clearTimeout(this.#probe);
+    this.#probe = undefined;
   }
 
   #describe(signal: Signal): void {

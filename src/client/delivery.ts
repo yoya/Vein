@@ -115,6 +115,8 @@ export class Delivery {
   /** 宛先ごとの番号。相手が去っても消さない。同じ番号を使い直すと、相手に捨てられる。 */
   readonly #directSeq = new Map<string, number>();
   readonly #directDone = new Map<string, number>();
+  /** 去った人から、どこまで受け取ったか。画面を閉じていた人などは、同じ nodeId で続きの番号から戻る。 */
+  readonly #departed = new Map<string, { messages: number | undefined; direct: number | undefined }>();
   readonly #values = new Map<string, Content>();
   #valueAt = -Infinity;
   #valueTimer = false;
@@ -136,10 +138,14 @@ export class Delivery {
     if (this.#members.has(peer.nodeId) || peer.nodeId === this.#me.nodeId) return;
     const start: Numbers = new Map([[this.#me.nodeId, this.#sent]]);
     for (const [id, m] of this.#members) if (m.messages.upTo !== undefined) start.set(id, m.messages.upTo);
+    const before = this.#departed.get(peer.nodeId);
+    this.#departed.delete(peer.nodeId);
+    const resume = (upTo: number | undefined, start?: number) =>
+      upTo === undefined ? new Stream<Envelope>(start) : new Stream<Envelope>(upTo, true);
     this.#members.set(peer.nodeId, {
       peer,
-      messages: new Stream(older ? undefined : 0),
-      direct: new Stream(),
+      messages: resume(before?.messages, older ? undefined : 0),
+      direct: resume(before?.direct),
       values: new Map(),
       profile: undefined,
       start,
@@ -152,6 +158,7 @@ export class Delivery {
     const member = this.#members.get(nodeId);
     if (!member) return;
     this.#members.delete(nodeId);
+    this.#departed.set(nodeId, { messages: member.messages.upTo, direct: member.direct.upTo });
     this.linkLost(nodeId);
     const held = this.#held.get(nodeId);
     if (held) this.#heldBytes -= held.bytes;

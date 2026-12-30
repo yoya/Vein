@@ -27,6 +27,8 @@ const { supernode } = await (await fetch("/config")).json();
 const params = new URLSearchParams(location.search);
 const TYPES = { "org.example.slider": { version: 1, check: (d) => Number.isFinite(d) } };
 let invite = location.hash || undefined;
+// 開いたままのページで別の招待を開くと、# の後ろだけが変わり、自動では読み込み直されない。
+addEventListener("hashchange", () => location.reload());
 let count = 0;
 
 async function addNode() {
@@ -44,6 +46,7 @@ async function addNode() {
   const say = (line) => {
     const row = document.createElement("div");
     row.textContent = line;
+    row.title = new Date().toLocaleTimeString();
     log.append(row);
     log.scrollTop = log.scrollHeight;
     return row;
@@ -135,6 +138,11 @@ async function addNode() {
     picker.value = "";
   };
   slider.oninput = () => room.publish("org.example.slider", Number(slider.value));
+  // ?auto=5 なら、5 秒ごとに番号を送る。画面を閉じて開く試験で、抜けや重複を見つけるため。
+  let sent = 0;
+  const auto = setInterval(() => {
+    if (params.has("auto")) room.send("vein.text", { text: `${name}#${++sent}` }).catch(() => clearInterval(auto));
+  }, Number(params.get("auto") ?? 5) * 1000);
   leave.onclick = () => { clearInterval(timer); room.leave(); box.remove(); };
 }
 

@@ -258,6 +258,7 @@ export class Mesh {
       if (!remote.listed && !remote.link?.open) this.#removeMember(nodeId);
     }
     for (const member of members) await this.#addMember(member, true);
+    if (again) this.#probeAll();
   }
 
   async #addMember(member: Member, older: boolean): Promise<void> {
@@ -289,7 +290,8 @@ export class Mesh {
     };
     this.#remotes.set(nodeId, remote);
     this.#options.onMemberJoin?.(peer, older);
-    if (remote.offers) this.#askLink(nodeId, remote);
+    // 前に繋がっていた人が戻った。相手は切れたことに気付いていないかもしれないので、待たずに頼む。
+    if (remote.offers || (!older && this.#numbers.has(nodeId))) this.#askLink(nodeId, remote);
     else this.#schedule(nodeId, remote, OFFER_WAIT);
   }
 
@@ -438,6 +440,7 @@ export class Mesh {
   /** 画面が開かれたか、回線が戻った。間隔を待たずに繋ぎ直す。 */
   readonly #onReturn = (): void => {
     if (document.visibilityState !== "visible") return;
+    this.#probeAll();
     if (this.#state === "joined" && this.#socket && Date.now() - this.#heardAt > STALE_ON_RETURN) {
       this.#dropped(this.#socket);
     }
@@ -446,6 +449,11 @@ export class Mesh {
       this.#connect();
     }
   };
+
+  /** 止まっている間に切れていないかを、すべての接続で確かめる。 */
+  #probeAll(): void {
+    for (const { link } of this.#remotes.values()) link?.probe();
+  }
 
   readonly #onPageHide = (event: PageTransitionEvent): void => {
     // persisted なら、ブラウザの「戻る」で同じ状態に戻ることがある。
