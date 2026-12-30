@@ -125,4 +125,3 @@ function includes(ranges: Ranges, seq: number): boolean {
   for (let i = 0; i < ranges.length; i += 2) if (seq >= ranges[i]! && seq <= ranges[i + 1]!) return true;
   return false;
 }
-

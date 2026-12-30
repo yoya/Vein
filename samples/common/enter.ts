@@ -77,9 +77,9 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       let invite = location.hash;
       if (invite) room = await joinRoom(invite, options);
       else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options }));
-      const remember = (name: string) => {
-        for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name);
-        localStorage.setItem(`name@${host}`, name);
+      const remember = (used: string) => {
+        for (const storage of [sessionStorage, localStorage]) storage.setItem("name", used);
+        localStorage.setItem(`name@${host}`, used);
       };
       remember(name.value);
       params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。

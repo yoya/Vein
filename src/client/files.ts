@@ -153,7 +153,8 @@ export class Files {
       reject,
     };
     const chunks = manifest.chunks.map(() => undefined);
-    this.#files.set(file, { chunks, bytes: 0, partners: new Map(), onReceived: undefined, download, only: onlySender ? sender : undefined });
+    const only = onlySender ? sender : undefined;
+    this.#files.set(file, { chunks, bytes: 0, partners: new Map(), onReceived: undefined, download, only });
     this.#activate();
     return promise;
   }
@@ -180,14 +181,16 @@ export class Files {
       if (!download?.active) continue;
       const partners = [...entry.partners.values()];
       const available = [...download.missing].every((c) => partners.some((p) => p.has(c)));
-      const present = this.#options.isMember(download.sender);
-      const lost = !available && !present && (entry.only !== undefined || !this.#options.hasOthers?.());
-      if ((lost && entry.only !== undefined) || download.movedAt + (lost ? GIVE_UP_LOST : GIVE_UP) <= now) {
+      const gone = !available && !this.#options.isMember(download.sender);
+      let patience = GIVE_UP;
+      if (gone && entry.only !== undefined) patience = 0; // ほかの人からは受け取らない。
+      else if (gone && !this.#options.hasOthers?.()) patience = GIVE_UP_LOST;
+      if (download.movedAt + patience <= now) {
         this.#fail(file, download);
       } else if (download.movedAt + SEEK_INTERVAL <= now && download.soughtAt + SEEK_INTERVAL <= now) {
         this.#seek(file, entry);
-        const patience = partners.length > 0 ? WAIT_FOR_NEIGHBORS : SEEK_INTERVAL;
-        if (!available && download.movedAt + patience <= now) this.#options.onStuck?.(download.sender);
+        const wait = partners.length > 0 ? WAIT_FOR_NEIGHBORS : SEEK_INTERVAL;
+        if (!available && download.movedAt + wait <= now) this.#options.onStuck?.(download.sender);
       }
     }
     this.#requestAll();
@@ -200,7 +203,7 @@ export class Files {
     const entry = this.#files.get(control.file);
     if (!neighbor) return;
     if (control.type === "want") {
-      const data = entry?.only === undefined ? entry?.chunks[control.chunk] : undefined;
+      const data = entry && entry.only === undefined ? entry.chunks[control.chunk] : undefined;
       if (!data || neighbor.sending.length >= MAX_QUEUE) {
         neighbor.link.send("ctl", formatControl({ type: "none", file: control.file, chunk: control.chunk }));
         return;
@@ -311,8 +314,9 @@ export class Files {
 
   #seek(file: string, entry: Entry): void {
     entry.download!.soughtAt = this.#now();
+    const { only } = entry;
     // ほかの隣から届くことはないので、待たずに送信者と繋ぐ。
-    if (entry.only !== undefined && !this.#neighbors.has(entry.only) && this.#options.isMember(entry.only)) this.#options.onStuck?.(entry.only);
+    if (only !== undefined && !this.#neighbors.has(only) && this.#options.isMember(only)) this.#options.onStuck?.(only);
     for (const nodeId of this.#neighbors.keys()) this.#tell(nodeId, "seek", file, entry);
   }
 

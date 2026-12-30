@@ -73,6 +73,7 @@ room.on("file", (file) => {
     return;
   }
   const thumbnail = file.preview && picture(file.preview, file.name);
+  if (thumbnail) post.append(thumbnail);
   const label = thumbnail ? "" : `${file.name} `; // 絵が見えていれば、名前は出さない。
   const state = document.createElement("small");
   const receive = async () => {
@@ -81,8 +82,9 @@ room.on("file", (file) => {
         onlySender: true,
         onProgress: (ratio) => (state.textContent = `${label}受信中 ${percent(ratio)}`),
       });
-      if (thumbnail && file.isImage) thumbnail.src = URL.createObjectURL(blob);
-      const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: file.name, textContent: "もう一度保存" });
+      const url = URL.createObjectURL(blob);
+      if (thumbnail && file.isImage) thumbnail.src = url;
+      const link = Object.assign(document.createElement("a"), { href: url, download: file.name, textContent: "もう一度保存" });
       state.replaceChildren(label, link);
       link.click(); // 続けて、そのまま保存する。
     } catch (error) {
@@ -91,7 +93,7 @@ room.on("file", (file) => {
     }
   };
   state.append(label, button(`ダウンロード（${Math.ceil(file.size / 1000)} KB）`, receive));
-  post.append(...(thumbnail ? [thumbnail] : []), state);
+  post.append(state);
 });
 
 // ---- 出入り ----

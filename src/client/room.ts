@@ -657,13 +657,13 @@ export class Room {
   }
 }
 
-/** 電池と通信量を、ほかの人のために使わせない。 */
 function checkName(name: string): string {
   const result = normalizeName(name);
   if (result === null) throw new VeinError("invalid-data", "名前は 1〜64 文字で、制御文字などを含まない");
   return result;
 }
 
+/** 電池と通信量を、ほかの人のために使わせない。 */
 function isMobile(): boolean {
   const { userAgent, maxTouchPoints } = navigator;
   // iPad は、Mac と名乗る。
