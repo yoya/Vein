@@ -13,6 +13,7 @@ import {
 } from "../protocol/messages.ts";
 import type { ErrorReason, JoinMessage, Member, ServerMessage, TurnAccess } from "../protocol/messages.ts";
 import { Buckets } from "./buckets.ts";
+import { Topology } from "./topology.ts";
 import type { TurnCredentials } from "./turn.ts";
 
 const SECOND = 1000;
@@ -21,9 +22,15 @@ const ALIVE_INTERVAL = 20 * SECOND;
 const ALIVE_DEADLINE = 3 * ALIVE_INTERVAL;
 const MESSAGE_RATE = 50;
 const MESSAGE_BURST = 400;
+/** 待っている人がいるときに、続けて話せる時間。 */
+const TALK_LIMIT = 5 * 60 * SECOND;
 
 export interface HubLimits {
   roomMembers: number;
+  /** 全員が直接繋がる最大の人数。超えたら、参加者同士で次へ渡して届ける。 */
+  directMembers: number;
+  /** ピアリレーのルームで、同時に話せる人数。 */
+  speakers: number;
   nodes: number;
   /** 切断されたノードを、参加中として扱い続ける時間。 */
   rejoinGrace: number;
@@ -32,8 +39,9 @@ export interface HubLimits {
 }
 
 export const DEFAULT_HUB_LIMITS: HubLimits = {
-  // ピアリレーができるまでは、全員が直接繋がれる人数にとどめる。
-  roomMembers: 10,
+  roomMembers: 100,
+  directMembers: 10,
+  speakers: 4,
   nodes: 300,
   rejoinGrace: 60 * SECOND,
   perIp: { connections: 20, joinsPerMinute: 30 },
@@ -66,6 +74,9 @@ interface Room {
   id: string;
   admissionHash: Buffer;
   participants: Map<string, Participant>;
+  topology: Topology;
+  /** 話したい人。早い順で、前から speakers 人が話せる。since は、話せるようになった時刻。 */
+  mics: { nodeId: string; since: number | undefined }[];
 }
 
 export class Hub {
@@ -116,6 +127,14 @@ export class Hub {
         if (p.lostAt !== undefined && p.lostAt + this.#limits.rejoinGrace <= now) this.#remove(room, p);
       }
     }
+    for (const room of this.#rooms.values()) {
+      if (room.topology.direct || room.mics.length <= this.#limits.speakers) continue;
+      const talking = room.mics.slice(0, this.#limits.speakers);
+      const longest = talking.reduce((a, b) => (b.since! < a.since! ? b : a));
+      if (longest.since! + TALK_LIMIT > now) continue;
+      room.participants.get(longest.nodeId)?.session?.send({ type: "mic-expired" });
+      this.#releaseMic(room, longest.nodeId);
+    }
     this.#joins.sweep(now);
   }
 
@@ -137,6 +156,12 @@ export class Hub {
       }
       case "turn-credentials":
         return session.send({ type: "turn-credentials", turn: this.#turnAccess(room.id, nodeId) });
+      case "mic-request":
+        if (room.mics.some((m) => m.nodeId === nodeId)) return this.#sendSpeakers(room, [participant]);
+        room.mics.push({ nodeId, since: undefined });
+        return this.#sendSpeakers(room);
+      case "mic-release":
+        return this.#releaseMic(room, nodeId);
       case "leave":
         this.#remove(room, participant);
         return session.close();
@@ -172,14 +197,16 @@ export class Hub {
     const { nodeId } = peer;
     let participant = room?.participants.get(nodeId);
     const isNew = !participant;
+    const forward = message.forward ?? true;
     if (!participant) {
-      if ((room?.participants.size ?? 0) >= this.#limits.roomMembers || this.#nodeCount() >= this.#limits.nodes) {
+      const reachable = room?.topology.canAdd(forward) ?? true;
+      if (!reachable || (room?.participants.size ?? 0) >= this.#limits.roomMembers || this.#nodeCount() >= this.#limits.nodes) {
         return session.fail("room-full");
       }
       participant = { member: { nodeId, publicKey, proof }, session: undefined, lostAt: undefined };
     }
     if (!room) {
-      room = { id: roomId, admissionHash, participants: new Map() };
+      room = { id: roomId, admissionHash, participants: new Map(), topology: new Topology(this.#limits.directMembers), mics: [] };
       this.#rooms.set(roomId, room);
     }
     const previous = participant.session;
@@ -190,14 +217,46 @@ export class Hub {
     session.participant = participant;
     previous?.fail("replaced");
 
+    const wasDirect = room.topology.direct;
+    const changed = room.topology.set(nodeId, forward);
     const others = [...room.participants.values()].filter((p) => p !== participant);
     session.send({
       type: "welcome",
       members: others.map((p) => p.member),
       turn: this.#turnAccess(roomId, nodeId),
+      topology: room.topology.get(nodeId),
     });
     if (isNew) {
       for (const p of others) p.session?.send({ type: "member-join", member: participant.member });
+    }
+    changed.delete(nodeId);
+    this.#sendTopology(room, changed);
+    // 切り替わった人と戻った人は、前の一覧を持っていることがあるので、空でも送る。
+    if (room.mics.length > 0 || wasDirect || !isNew) this.#sendSpeakers(room, wasDirect ? undefined : [participant]);
+  }
+
+  #releaseMic(room: Room, nodeId: string): void {
+    const index = room.mics.findIndex((m) => m.nodeId === nodeId);
+    if (index < 0) return;
+    room.mics.splice(index, 1);
+    this.#sendSpeakers(room);
+  }
+
+  /** 全員直接のルームでは、だれでも話せるので知らせない。 */
+  #sendSpeakers(room: Room, to: Iterable<Participant> = room.participants.values()): void {
+    if (room.topology.direct) return;
+    const now = this.#now();
+    const limit = this.#limits.speakers;
+    const talking = room.mics.slice(0, limit);
+    for (const mic of talking) mic.since ??= now;
+    const waiting = room.mics.slice(limit).map((m) => m.nodeId);
+    for (const p of to) p.session?.send({ type: "speakers", speakers: talking.map((m) => m.nodeId), waiting, limit });
+  }
+
+  /** 参加と離脱を知らせた後に送る。知らない人が、割り当てに入らないようにするため。 */
+  #sendTopology(room: Room, nodeIds: Iterable<string>): void {
+    for (const id of nodeIds) {
+      room.participants.get(id)?.session?.send({ type: "topology", ...room.topology.get(id) });
     }
   }
 
@@ -216,6 +275,8 @@ export class Hub {
     if (!room.participants.delete(nodeId)) return;
     this.#options.turn.revoke(room.id, nodeId);
     for (const p of room.participants.values()) p.session?.send({ type: "member-leave", nodeId });
+    this.#sendTopology(room, room.topology.remove(nodeId));
+    this.#releaseMic(room, nodeId);
     if (room.participants.size === 0) this.#rooms.delete(room.id);
   }
 
@@ -226,6 +287,7 @@ export class Hub {
     if (participant?.session !== session) return;
     participant.session = undefined;
     participant.lostAt = this.#now();
+    this.#releaseMic(session.room!, participant.member.nodeId);
   }
 }
 

@@ -27,6 +27,9 @@ const CHANNELS = {
   rt: { negotiated: true, id: 3, ordered: false, maxRetransmits: 0 },
 } satisfies Record<string, RTCDataChannelInit>;
 
+/** ピアリレーの音声だけの通り道。Worker に渡して使う。 */
+const VOICE_CHANNEL = { negotiated: true, id: 4, ordered: false, maxRetransmits: 0 } satisfies RTCDataChannelInit;
+
 export type ChannelName = keyof typeof CHANNELS;
 
 export interface LinkOptions {
@@ -157,6 +160,11 @@ export class PeerLink {
     this.#mic = track;
     // 閉じる途中の接続では失敗する。
     this.#audio?.sender.replaceTrack(track).catch(() => {});
+  }
+
+  /** ピアリレーの音声の通り道を作る。繋がった後でも、接続をやり直さずに足せる。 */
+  openVoice(): RTCDataChannel {
+    return this.#pc.createDataChannel("voice", VOICE_CHANNEL);
   }
 
   /** 切れているか、送信待ちが多ければ false。 */

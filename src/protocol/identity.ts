@@ -17,9 +17,11 @@ export interface Peer {
   verify(signature: Bytes, label: string, ...parts: Uint8Array[]): Promise<boolean>;
 }
 
-/** 自分。秘密鍵は取り出せない。 */
+/** 自分。秘密鍵の中身は取り出せない。 */
 export interface Identity {
   nodeId: string;
+  /** Worker でも署名できるように渡すためのもの。ほかには渡さない。 */
+  privateKey: CryptoKey;
   publicKey: Bytes;
   sign(label: string, ...parts: Uint8Array[]): Promise<Bytes>;
 }
@@ -27,13 +29,17 @@ export interface Identity {
 /** 参加のたびに呼び、新しい識別子を作る。 */
 export async function createIdentity(): Promise<Identity> {
   const pair = await crypto.subtle.generateKey(KEY_TYPE, false, ["sign", "verify"]);
-  const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  return openIdentity(pair.privateKey, new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+}
+
+export async function openIdentity(privateKey: CryptoKey, publicKey: Bytes): Promise<Identity> {
   return {
     nodeId: await toNodeId(publicKey),
+    privateKey,
     publicKey,
     async sign(label, ...parts) {
       const data = frame(label, ...parts);
-      return new Uint8Array(await crypto.subtle.sign(SIGNATURE_TYPE, pair.privateKey, data));
+      return new Uint8Array(await crypto.subtle.sign(SIGNATURE_TYPE, privateKey, data));
     },
   };
 }

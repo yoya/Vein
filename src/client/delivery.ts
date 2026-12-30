@@ -20,6 +20,7 @@ import type { Identity, Peer } from "../protocol/identity.ts";
 import { formatControl, parseControl } from "./control.ts";
 import type { Control, FileControl, Numbers, Past } from "./control.ts";
 import { History, MAX_PAST_AGE } from "./history.ts";
+import { isNext } from "./next.ts";
 import { Stream } from "./stream.ts";
 
 const SECOND = 1000;
@@ -34,6 +35,10 @@ const HAVE_FRESH = HAVE_INTERVAL + 1 * SECOND;
 const VALUE_INTERVAL = SECOND / 10;
 const MAX_VALUE_TYPES = 64;
 const MAX_VIOLATIONS = 20;
+/** ほかの人のために、すぐに渡す量の上限（毎秒のバイト数）。超えた分のうち、メッセージは受信状況の交換で後から届く。 */
+const FORWARD_RATE = 500_000;
+/** 近くにいるとみなせる人数。 */
+export const MAX_NEAR = 8;
 /** 過去の分を聞く人数。1 人が隠しても、ほかの人から届く。 */
 const PAST_SOURCES = 3;
 const PAST_TIMEOUT = 10 * SECOND;
@@ -59,6 +64,8 @@ export interface DeliveryEvents {
   onGap(from: string, count: number, direct: boolean): void;
   onFileControl(from: string, control: FileControl): void;
   onMic(from: string, on: boolean): void;
+  /** この人と、直接の接続が要る。使っている間は、繰り返し呼ぶ。 */
+  onNeedLink(nodeId: string): void;
   /** 不正なデータを繰り返し送ってくる隣。 */
   onMisbehavior(neighbor: string): void;
 }
@@ -103,6 +110,15 @@ interface Member {
   outboxBytes: number;
 }
 
+/** 送るのを待っている、種類ごとの最新の値。 */
+interface Values {
+  waiting: Map<string, Content>;
+  at: number;
+  timer: boolean;
+  /** 近くの人だけに送る。 */
+  near: boolean;
+}
+
 interface Neighbor {
   link: Link;
   /** この接続で送ったか、相手から受け取ったもの。 */
@@ -120,6 +136,8 @@ interface Neighbor {
 export class Delivery {
   /** 受け取ったものを、次へ渡すか。 */
   relay: boolean;
+  /** 次へ渡す相手。 */
+  relayPeers: string[] = [];
   readonly #me: Identity;
   readonly #roomId: string;
   readonly #events: DeliveryEvents;
@@ -144,9 +162,10 @@ export class Delivery {
   #pastLeft = PAST_SOURCES;
   #pastFrom = -Infinity;
   #asking: { nodeId: string; at: number; reading: boolean } | undefined;
-  readonly #values = new Map<string, Content>();
-  #valueAt = -Infinity;
-  #valueTimer = false;
+  readonly #everyone: Values = { waiting: new Map(), at: -Infinity, timer: false, near: false };
+  readonly #nearby: Values = { waiting: new Map(), at: -Infinity, timer: false, near: true };
+  #near: string[] = [];
+  #forwarded = { amount: FORWARD_RATE, at: 0 };
   #sealing: Promise<unknown> = Promise.resolve();
 
   constructor(options: DeliveryOptions) {
@@ -259,6 +278,7 @@ export class Delivery {
       member.outbox.set(seq, outgoing);
       member.outboxBytes += size;
       const neighbor = this.#neighbors.get(nodeId);
+      this.#events.onNeedLink(nodeId);
       if (neighbor) this.#sendHeld(neighbor, outgoing);
       // Promise をそのまま返すと、ここで届くまで待ってしまい、次の送信が止まる。
       return { promise };
@@ -267,10 +287,17 @@ export class Delivery {
   }
 
   /** 最新の値だけを届ける。送りすぎないよう、間隔より速い分は、種類ごとに最新のものだけを送る。 */
-  publish(content: Content): void {
+  publish(content: Content, near = false): void {
     checkSize(content);
-    this.#values.set(content.type, content);
-    this.#flushValues();
+    const values = near ? this.#nearby : this.#everyone;
+    values.waiting.set(content.type, content);
+    this.#flushValues(values);
+  }
+
+  /** 近くの人。直接の接続を保ち、publish の near で送る相手にする。 */
+  setNear(nodeIds: string[]): void {
+    this.#near = nodeIds;
+    for (const id of nodeIds) this.#events.onNeedLink(id);
   }
 
   setProfile(content: Content): Promise<void> {
@@ -289,7 +316,9 @@ export class Delivery {
     for (const [sender, { items }] of this.#held) {
       for (const held of items.values()) if (held.at + KEEP_TIME <= now) this.#drop(sender, held.seq);
     }
+    for (const id of this.#near) this.#events.onNeedLink(id);
     for (const [nodeId, member] of this.#members) {
+      if (member.outbox.size > 0) this.#events.onNeedLink(nodeId);
       for (const direct of [false, true]) {
         const { missed, ready } = (direct ? member.direct : member.messages).tick(now);
         if (missed > 0) {
@@ -346,7 +375,11 @@ export class Delivery {
 
     const now = this.#now();
     const next = withHops(bytes, Math.min(envelope.hops + 1, envelope.maxHops));
-    const others = this.relay && envelope.hops < envelope.maxHops ? [...this.#neighbors.values()] : [];
+    const others = this.relay && envelope.hops < envelope.maxHops
+      ? [...this.#neighbors]
+          .filter(([id]) => id !== from && isNext(id, this.relayPeers, this.#neighbors.size) && this.#allowForward(next.length))
+          .map(([, other]) => other)
+      : [];
     switch (kind) {
       case Kind.Message: {
         const ready = member.messages.push(seq, { ...envelope, bytes }, now);
@@ -357,11 +390,13 @@ export class Delivery {
         return this.#deliver(sender, ready, false);
       }
       case Kind.Direct:
+        this.#events.onNeedLink(sender);
         return this.#deliver(sender, member.direct.push(seq, { ...envelope, bytes }, now) ?? [], true);
       case Kind.Value:
         if (!member.values.has(envelope.type) && member.values.size >= MAX_VALUE_TYPES) return;
         member.values.set(envelope.type, seq);
-        for (const other of others) if (other !== neighbor) other.link.send("rt", next);
+        if (envelope.maxHops === 1) this.#events.onNeedLink(sender); // 近くにいるとみなされている。
+        for (const other of others) other.link.send("rt", next);
         return this.#events.onValue(sender, envelope);
       case Kind.Profile: {
         const held = { sender, seq, bytes: next, at: now };
@@ -371,6 +406,14 @@ export class Delivery {
         return this.#events.onProfile(sender, envelope);
       }
     }
+  }
+
+  #allowForward(size: number): boolean {
+    const now = this.#now();
+    const { amount, at } = this.#forwarded;
+    const free = Math.min(FORWARD_RATE, amount + ((now - at) / SECOND) * FORWARD_RATE);
+    this.#forwarded = { amount: free < size ? free : free - size, at: now };
+    return free >= size;
   }
 
   #isKnown(member: Member, { kind, seq, type }: Envelope): boolean {
@@ -610,27 +653,29 @@ export class Delivery {
     return result;
   }
 
-  #flushValues(): void {
-    if (this.#valueTimer || this.#values.size === 0) return;
-    const wait = this.#valueAt + VALUE_INTERVAL - this.#now();
+  #flushValues(values: Values): void {
+    if (values.timer || values.waiting.size === 0) return;
+    const wait = values.at + VALUE_INTERVAL - this.#now();
     if (wait > 0) {
-      this.#valueTimer = true;
+      values.timer = true;
       this.#setTimer(() => {
-        this.#valueTimer = false;
-        this.#flushValues();
+        values.timer = false;
+        this.#flushValues(values);
       }, wait);
       return;
     }
     // 一番長く待っている種類から、1 通ずつ送る。
-    const [type, content] = this.#values.entries().next().value!;
-    this.#values.delete(type);
-    this.#valueAt = this.#now();
+    const [type, content] = values.waiting.entries().next().value!;
+    values.waiting.delete(type);
+    values.at = this.#now();
     void this.#inOrder(async () => {
       const seq = ++this.#valueSeq;
-      const bytes = await seal(this.#me, this.#roomId, { ...content, kind: Kind.Value, maxHops: MAX_HOPS, seq });
-      for (const { link } of this.#neighbors.values()) link.send("rt", bytes);
+      const maxHops = values.near ? 1 : MAX_HOPS;
+      const bytes = await seal(this.#me, this.#roomId, { ...content, kind: Kind.Value, maxHops, seq });
+      const to = values.near ? this.#near.map((id) => this.#neighbors.get(id)) : this.#neighbors.values();
+      for (const neighbor of to) neighbor?.link.send("rt", bytes);
     });
-    this.#flushValues();
+    this.#flushValues(values);
   }
 }
 

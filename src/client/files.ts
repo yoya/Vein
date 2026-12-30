@@ -24,6 +24,8 @@ const SEEK_INTERVAL = 5 * SECOND;
 /** 進まないまま、あきらめるまでの時間。持っている人がいないと分かれば、早くあきらめる。 */
 const GIVE_UP = 60 * SECOND;
 const GIVE_UP_LOST = 5 * SECOND;
+/** 隣の誰かも集めているなら、もうすぐそこから届く。全員が送信者に繋ぎに行かないように、長めに待つ。 */
+const WAIT_FOR_NEIGHBORS = 20 * SECOND;
 
 export interface FileLink {
   /** 送れなければ false。bulk は、空きができたら flush を呼ぶ。 */
@@ -32,6 +34,10 @@ export interface FileLink {
 
 export interface FilesOptions {
   isMember(nodeId: string): boolean;
+  /** 隣ではない参加者がいるか。 */
+  hasOthers?(): boolean;
+  /** 隣に持っている人がいない。送信者か、いなければ誰かと、直接繋いでほしい。 */
+  onStuck?(sender: string): void;
   /** 隣が、誤った断片を送ってきた。 */
   onViolation(neighbor: string): void;
   now?: () => number;
@@ -170,11 +176,13 @@ export class Files {
       if (!download?.active) continue;
       const partners = [...entry.partners.values()];
       const available = [...download.missing].every((c) => partners.some((p) => p.has(c)));
-      const lost = !available && !this.#options.isMember(download.sender);
+      const lost = !available && !this.#options.isMember(download.sender) && !this.#options.hasOthers?.();
       if (download.movedAt + (lost ? GIVE_UP_LOST : GIVE_UP) <= now) {
         this.#fail(file, download);
       } else if (download.movedAt + SEEK_INTERVAL <= now && download.soughtAt + SEEK_INTERVAL <= now) {
         this.#seek(file, entry);
+        const patience = partners.length > 0 ? WAIT_FOR_NEIGHBORS : SEEK_INTERVAL;
+        if (!available && download.movedAt + patience <= now) this.#options.onStuck?.(download.sender);
       }
     }
     this.#requestAll();

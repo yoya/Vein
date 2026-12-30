@@ -14,13 +14,18 @@ const room = await enterRoom("org.example.voice");
 talk.onclick = async () => {
   note.textContent = "";
   try {
-    if (room.mic.on) room.mic.release();
+    if (room.mic.on || room.mic.waiting > 0) room.mic.release();
     else await room.mic.request();
   } catch (error) {
     note.textContent = explain(error);
   }
 };
-room.on("mic", ({ on }) => (talk.textContent = on ? "止める" : "話す"));
+// 人数の多いルームでは、同時に話せる人数が決まっていて、順番を待つことがある。
+room.on("mic", ({ on, waiting, full }) => {
+  if (on) talk.textContent = "止める";
+  else if (waiting > 0) talk.textContent = `順番待ち ${waiting} 番目（押すとやめる）`;
+  else talk.textContent = full ? "話す（順番を待つ）" : "話す";
+});
 
 // ---- 聞く ----
 

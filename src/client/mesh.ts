@@ -15,7 +15,7 @@ import {
   parseServerMessage,
   signalParts,
 } from "../protocol/messages.ts";
-import type { ClientMessage, Member, TurnAccess } from "../protocol/messages.ts";
+import type { Assignment, ClientMessage, Member, TurnAccess } from "../protocol/messages.ts";
 import type { PrivateRoom } from "../protocol/room.ts";
 import { PeerLink } from "./peer-link.ts";
 import type { ChannelName } from "./peer-link.ts";
@@ -39,6 +39,19 @@ const MAX_DELAY = 30 * SECOND;
 const OFFER_WAIT = 10 * SECOND;
 /** 進行中の接続を、頼まれてもやり直さずに待つ時間。 */
 const RETRY_GUARD = 3 * SECOND;
+/** 割り当て以外の接続を、最後に使ってから残しておく時間。 */
+const SPARE_TIME = 60 * SECOND;
+/** 相手には割り当てが届いていて、自分にはまだのとき、届くのを待つ時間。 */
+const ASSIGN_WAIT = 8 * SECOND;
+/** 相手の都合で繋ぐ、割り当て以外の接続の上限。 */
+const MAX_SPARE = 16;
+/** 割り当てが変わってから、要らなくなった接続を切るまで。相手の側も、新しい接続ができるのを待つ。 */
+const SWITCH_WAIT = 3 * SECOND;
+const SWITCH_LIMIT = 15 * SECOND;
+/** スーパーノードが再起動したときなどに、繋がっていない人が戻るのを待つ時間。 */
+const RETURN_WAIT = 15 * SECOND;
+/** 全員直接のルームの人数を超えているのに「全員と繋がる」と言われたら、名簿がまだそろっていない。 */
+const MAX_DIRECT_MEMBERS = 10;
 
 export interface MeshEvents {
   /** older は、自分より先にいたか、自分が切れている間に来た人。 */
@@ -46,6 +59,15 @@ export interface MeshEvents {
   onMemberLeave?(nodeId: string): void;
   onLinkOpen?(nodeId: string, link: PeerLink): void;
   onLinkLost?(nodeId: string): void;
+  /**
+   * 届け方が変わった。relaying は、参加者同士で次へ渡して届けるルームか。forward は、自分が渡す役か。
+   * 最初は、どちらも false。
+   */
+  onMode?(mode: Mode): void;
+  /** ピアリレーのルームで話してよい人と、順番を待つ人。 */
+  onSpeakers?(speakers: string[], waiting: string[], limit: number): void;
+  /** 待っている人がいるので、自分の話す時間が終わった。 */
+  onMicExpired?(): void;
   /** bulk を、また送れるようになった。 */
   onBulkReady?(nodeId: string): void;
   onData?(from: string, channel: ChannelName, data: string | ArrayBuffer): void;
@@ -58,12 +80,21 @@ export interface MeshEvents {
   onClosed?(reason: ErrorCode): void;
 }
 
+export interface Mode {
+  relaying: boolean;
+  forward: boolean;
+  /** 割り当てられた相手。 */
+  peers: string[];
+}
+
 export interface MeshOptions extends MeshEvents {
   supernode: string;
   identity: Identity;
   room: PrivateRoom;
   /** 直接の経路を使わない。試験用。 */
   relayOnly?: boolean;
+  /** 次へ渡す役を引き受けるか。省けば引き受ける。 */
+  forward?: boolean;
 }
 
 interface Remote {
@@ -78,6 +109,10 @@ interface Remote {
   startedAt: number;
   delay: number;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** 割り当てにかかわらず、この時刻までは接続を残す。 */
+  neededUntil: number;
+  /** neededUntil が、自分か相手の都合によるものか。違えば、割り当てが届くのを待っているだけ。 */
+  extra: boolean;
 }
 
 export class Mesh {
@@ -99,6 +134,10 @@ export class Mesh {
   #heardAt = 0;
   #rejoinDelay = FIRST_REJOIN_DELAY;
   #rejoinTimer: ReturnType<typeof setTimeout> | undefined;
+  #topology: Assignment = { all: true, peers: [], forward: false };
+  #topologyAt = 0;
+  #mode: Mode = { relaying: false, forward: false, peers: [] };
+  #wantsMic = false;
   #inbox: Promise<void> = Promise.resolve();
   #outbox: Promise<void> = Promise.resolve();
 
@@ -134,10 +173,26 @@ export class Mesh {
     return this.#remotes.get(nodeId)?.link?.send(channel, data) ?? false;
   }
 
+  /** しばらくの間、割り当てにかかわらず、直接繋がるようにする。使うたびに呼ぶ。 */
+  need(nodeId: string): void {
+    const remote = this.#remotes.get(nodeId);
+    if (!remote) return;
+    const wanted = this.#wants(nodeId, remote);
+    remote.neededUntil = Date.now() + SPARE_TIME;
+    remote.extra = true;
+    if (!wanted && !remote.link) this.#askLink(nodeId, remote);
+  }
+
   /** 全員に送る音声。後から繋がる相手にも送る。 */
   setMic(track: MediaStreamTrack | null): void {
     this.#mic = track;
     for (const { link } of this.#remotes.values()) link?.setMic(track);
+  }
+
+  /** 話したいか、やめたかを、スーパーノードに伝える。 */
+  requestMic(on: boolean): void {
+    this.#wantsMic = on;
+    if (this.#state === "joined") this.#post({ type: on ? "mic-request" : "mic-release" });
   }
 
   /** 選ばれた経路。診断用。 */
@@ -225,10 +280,17 @@ export class Mesh {
           proof: toBase64Url(await this.#room.proveMember(this.#me.publicKey)),
           server,
           signature: toBase64Url(await this.#me.sign(JOIN_LABEL, ...parts)),
+          forward: this.#options.forward ?? true,
         });
       }
       case "welcome":
-        return this.#welcome(message.members, message.turn);
+        return this.#welcome(message.members, message.turn, message.topology);
+      case "topology":
+        return this.#setTopology(message);
+      case "speakers":
+        return this.#options.onSpeakers?.(message.speakers, message.waiting, message.limit);
+      case "mic-expired":
+        return this.#options.onMicExpired?.();
       case "member-join":
         return this.#addMember(message.member, false);
       case "member-leave":
@@ -248,7 +310,7 @@ export class Mesh {
     }
   }
 
-  async #welcome(members: Member[], turn: TurnAccess): Promise<void> {
+  async #welcome(members: Member[], turn: TurnAccess, topology: Assignment): Promise<void> {
     if (this.#state === "joined") return;
     const again = this.#state === "reconnecting";
     this.#state = "joined";
@@ -262,9 +324,16 @@ export class Mesh {
     for (const [nodeId, remote] of this.#remotes) {
       remote.listed = listed.has(nodeId);
       // スーパーノードが再起動すると、名簿は空から始まる。繋がっている相手は、去ったとはみなさない。
-      if (!remote.listed && !remote.link?.open) this.#removeMember(nodeId);
+      if (remote.listed || remote.link?.open) continue;
+      if (this.#topology.all) this.#removeMember(nodeId);
+      // 直接繋がっていない人は、まだいるのかどうかが分からない。
+      else setTimeout(() => {
+        if (this.#remotes.get(nodeId) === remote && !remote.listed && !remote.link?.open) this.#removeMember(nodeId);
+      }, RETURN_WAIT);
     }
     for (const member of members) await this.#addMember(member, true);
+    this.#setTopology(topology);
+    if (this.#wantsMic) this.requestMic(true); // 切れたときに、枠は空けられている。
     if (again) this.#probeAll();
   }
 
@@ -273,7 +342,7 @@ export class Mesh {
     const known = this.#remotes.get(nodeId);
     if (known) {
       known.listed = true;
-      if (!known.link?.open) this.#askLink(nodeId, known);
+      if (!known.link?.open && this.#wants(nodeId, known)) this.#askLink(nodeId, known);
       return;
     }
     if (nodeId === this.nodeId) return;
@@ -294,9 +363,13 @@ export class Mesh {
       startedAt: 0,
       delay: FIRST_LINK_DELAY,
       timer: undefined,
+      neededUntil: 0,
+      extra: false,
     };
     this.#remotes.set(nodeId, remote);
     this.#options.onMemberJoin?.(peer, older);
+    this.#updateMode();
+    if (!this.#wants(nodeId, remote)) return;
     // 前に繋がっていた人が戻った。相手は切れたことに気付いていないかもしれないので、待たずに頼む。
     if (remote.offers || (!older && this.#numbers.has(nodeId))) this.#askLink(nodeId, remote);
     else this.#schedule(nodeId, remote, OFFER_WAIT);
@@ -311,6 +384,75 @@ export class Mesh {
     remote.link?.close();
     if (wasOpen) this.#options.onLinkLost?.(nodeId);
     this.#options.onMemberLeave?.(nodeId);
+    this.#updateMode();
+  }
+
+  // ---- 誰と繋がるか ----
+
+  #setTopology(topology: Assignment): void {
+    this.#topology = topology;
+    this.#topologyAt = Date.now();
+    this.#updateMode();
+    for (const [nodeId, remote] of this.#remotes) {
+      if (remote.link || !remote.listed || !this.#wants(nodeId, remote)) continue;
+      if (remote.offers) this.#askLink(nodeId, remote);
+      else this.#schedule(nodeId, remote, OFFER_WAIT);
+    }
+    setTimeout(() => this.#trim(), SWITCH_WAIT);
+  }
+
+  #updateMode(): void {
+    const { all, forward, peers } = this.#topology;
+    // スーパーノードが再起動した直後は、割り当てが人数に合わない。それまでの届け方を続ける。
+    if (all && this.#remotes.size >= MAX_DIRECT_MEMBERS) return;
+    const mode = this.#mode;
+    if (forward === mode.forward && !all === mode.relaying && peers.join() === mode.peers.join()) return;
+    this.#mode = { relaying: !all, forward, peers };
+    this.#options.onMode?.(this.#mode);
+  }
+
+  #wants(nodeId: string, remote: Remote): boolean {
+    return this.#isAssigned(nodeId) || remote.neededUntil > Date.now();
+  }
+
+  #isAssigned(nodeId: string): boolean {
+    return this.#topology.all || this.#topology.peers.includes(nodeId);
+  }
+
+  /** 要らなくなった接続を切る。新しい接続ができる前に切ると、その間に届かなくなる。 */
+  #trim(): void {
+    const age = Date.now() - this.#topologyAt;
+    if (this.#topology.all || age < SWITCH_WAIT || this.#state !== "joined") return;
+    const ready = this.#topology.peers.every((id) => this.isOpen(id));
+    if (!ready && age < SWITCH_LIMIT) return;
+    for (const [nodeId, remote] of this.#remotes) {
+      const { link } = remote;
+      if (!link || this.#wants(nodeId, remote)) continue;
+      clearTimeout(remote.timer);
+      remote.link = undefined;
+      link.close();
+      if (link.wasOpen) this.#options.onLinkLost?.(nodeId);
+      if (!remote.listed) this.#removeMember(nodeId);
+    }
+  }
+
+  /** 割り当ての相手が続けて止まると、スーパーノードが気付くまで孤立する。誰かと繋いで、受け取り元を 2 つに保つ。 */
+  #heal(): void {
+    const { all, peers } = this.#topology;
+    if (all || this.#state !== "joined" || Date.now() - this.#topologyAt < SWITCH_LIMIT) return;
+    if ([...this.#remotes.values()].filter((r) => r.link?.open).length >= Math.min(2, peers.length)) return;
+    const others = [...this.#remotes].filter(([, r]) => r.listed && !r.dropped && !r.link).map(([id]) => id);
+    if (others.length > 0) this.need(others[Math.floor(Math.random() * others.length)]!);
+  }
+
+  /** 割り当てにない相手から、繋ぎたいと言われた。多すぎれば断る。 */
+  #accept(nodeId: string, remote: Remote, extra = false): boolean {
+    if (this.#wants(nodeId, remote)) return true;
+    const spare = [...this.#remotes].filter(([id, r]) => r.link && !this.#isAssigned(id)).length;
+    if (spare >= MAX_SPARE) return false;
+    remote.neededUntil = Date.now() + (extra ? SPARE_TIME : ASSIGN_WAIT);
+    remote.extra = extra;
+    return true;
   }
 
   // ---- ノード間の接続 ----
@@ -324,7 +466,7 @@ export class Mesh {
       const n = Math.max((this.#numbers.get(nodeId) ?? 0) + 1, Date.now());
       this.#openLink(nodeId, remote, n).start();
     } else {
-      this.#sendSignal(nodeId, { n: this.#numbers.get(nodeId) ?? 0, kind: "retry" });
+      this.#sendSignal(nodeId, { n: this.#numbers.get(nodeId) ?? 0, kind: "retry", extra: remote.extra && !this.#isAssigned(nodeId) });
       this.#schedule(nodeId, remote);
     }
   }
@@ -340,7 +482,8 @@ export class Mesh {
       turn: this.#turn!,
       relayOnly: this.#options.relayOnly ?? false,
       mic: this.#mic,
-      send: (signal) => this.#sendSignal(nodeId, signal),
+      send: (signal) =>
+        this.#sendSignal(nodeId, signal.kind === "offer" ? { ...signal, extra: remote.extra && !this.#isAssigned(nodeId) } : signal),
       allowRelayed: (size) => this.#allowRelayed(size),
       onBulkReady: () => this.#options.onBulkReady?.(nodeId),
       onOpen: () => {
@@ -374,14 +517,14 @@ export class Mesh {
     // 一度でも開いた接続なら、開いたときに間隔が最初の値に戻っている。
     if (link.wasOpen) this.#options.onLinkLost?.(nodeId);
     if (!remote.listed) return this.#removeMember(nodeId);
-    this.#schedule(nodeId, remote);
+    if (this.#wants(nodeId, remote)) this.#schedule(nodeId, remote);
   }
 
   /** 間を置いて接続をやり直す。続けて失敗するほど、間隔を延ばす。 */
   #schedule(nodeId: string, remote: Remote, wait?: number): void {
     clearTimeout(remote.timer);
     remote.timer = setTimeout(() => {
-      if (this.#remotes.get(nodeId) === remote) this.#askLink(nodeId, remote);
+      if (this.#remotes.get(nodeId) === remote && this.#wants(nodeId, remote)) this.#askLink(nodeId, remote);
     }, wait ?? remote.delay);
     if (wait === undefined) remote.delay = Math.min(MAX_DELAY, remote.delay * 2);
   }
@@ -410,10 +553,10 @@ export class Mesh {
 
     if (signal.kind === "offer") {
       // 正しい署名でも、前に受け取った番号以下なら使い回し。
-      if (remote.offers || signal.n <= (this.#numbers.get(from) ?? 0)) return;
+      if (remote.offers || signal.n <= (this.#numbers.get(from) ?? 0) || !this.#accept(from, remote, signal.extra)) return;
       this.#openLink(from, remote, signal.n).receive(signal);
     } else if (signal.kind === "retry") {
-      if (!remote.offers) return;
+      if (!remote.offers || !this.#accept(from, remote, signal.extra)) return;
       if (link?.open) {
         // 相手の側だけが切れている。古い番号なら、使い回しか行き違い。
         if (signal.n === link.n) this.#askAgain(from, remote);
@@ -436,6 +579,8 @@ export class Mesh {
 
   #check(): void {
     for (const { link } of this.#remotes.values()) if (link?.open) void link.checkPath();
+    this.#trim();
+    this.#heal();
     const socket = this.#socket;
     if (this.#state !== "joined" || !socket) return;
     if (Date.now() - this.#heardAt > SILENCE_LIMIT) return this.#dropped(socket);

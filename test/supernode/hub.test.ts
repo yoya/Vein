@@ -204,6 +204,91 @@ test("参加しない接続と、応答のない接続を切る", async () => {
   assert.ok(a.state.closed);
 });
 
+test("人数が増えると、少ない相手だけを割り当て、減れば全員に戻す", async () => {
+  const env = setup({ directMembers: 4 });
+  const room = await newRoom();
+  const nodes: Awaited<ReturnType<typeof enter>>[] = [];
+  for (let i = 0; i < 4; i++) nodes.push(await enter(env, room));
+  assert.ok(nodes.every((n) => !n.types().includes("topology")));
+  for (let i = 0; i < 12; i++) nodes.push(await enter(env, room));
+  const assigned = (n: (typeof nodes)[number]) => {
+    const m = n.got.findLast((g) => g.type === "topology" || g.type === "welcome")!;
+    return m.type === "welcome" ? m.topology : (m as Extract<ServerMessage, { type: "topology" }>);
+  };
+  for (const n of nodes) {
+    const { all, peers, forward } = assigned(n);
+    assert.ok(!all && forward && peers.length >= 2 && peers.length <= 6);
+    for (const id of peers) assert.ok(assigned(nodes.find((o) => o.me.nodeId === id)!).peers.includes(n.me.nodeId));
+  }
+  // 割り当ては、相手の参加の知らせより後に届く。
+  for (const n of nodes) {
+    const known = new Set<string>();
+    for (const m of n.got) {
+      if (m.type === "welcome") for (const x of m.members) known.add(x.nodeId);
+      if (m.type === "member-join") known.add(m.member.nodeId);
+      const peers = m.type === "welcome" ? m.topology.peers : m.type === "topology" ? m.peers : [];
+      assert.ok(peers.every((id) => known.has(id)));
+    }
+  }
+  // 戻った人には、今の割り当てを伝える。
+  nodes[5]!.close();
+  const again = await enter(env, room, nodes[5]!.me);
+  assert.deepEqual(assigned(again).peers, assigned(nodes[5]!).peers);
+  for (const n of nodes.slice(6)) await n.send({ type: "leave" });
+  for (const n of nodes.slice(0, 4)) await n.send({ type: "leave" });
+  assert.equal(assigned(again).all, true);
+});
+
+test("発言の枠：早い順に 4 人、空けば次の人、待つ人がいれば 5 分で交代する", async () => {
+  const env = setup({ directMembers: 4 });
+  const room = await newRoom();
+  const nodes: Awaited<ReturnType<typeof enter>>[] = [];
+  for (let i = 0; i < 4; i++) nodes.push(await enter(env, room));
+  const ids = () => nodes.map((n) => n.me.nodeId);
+  const list = (n = nodes[0]!) => {
+    const m = n.got.findLast((g) => g.type === "speakers");
+    return m?.type === "speakers" ? [m.speakers, m.waiting].map((l) => l.map((id) => ids().indexOf(id))) : undefined;
+  };
+  // 全員直接の間は知らせない。順番は、切り替わったときに使う。
+  for (const i of [2, 0]) await nodes[i]!.send({ type: "mic-request" });
+  assert.equal(list(), undefined);
+  for (let i = 4; i < 8; i++) nodes.push(await enter(env, room));
+  for (const n of nodes) assert.deepEqual(list(n), [[2, 0], []]);
+  for (const i of [5, 6, 7, 1]) await nodes[i]!.send({ type: "mic-request" });
+  assert.deepEqual(list(), [[2, 0, 5, 6], [7, 1]]);
+  await nodes[0]!.send({ type: "mic-release" });
+  assert.deepEqual(list(), [[2, 5, 6, 7], [1]]);
+  nodes[5]!.close(); // 切れたら、すぐに空ける。
+  assert.deepEqual(list(), [[2, 6, 7, 1], []]);
+  const minutes = async (n: number) => {
+    for (let i = 0; i < n * 3; i++) {
+      env.clock.now += 20_000;
+      for (const node of nodes) await node.send({ type: "alive" });
+      env.hub.sweep();
+    }
+  };
+  await minutes(7);
+  assert.deepEqual(list(), [[2, 6, 7, 1], []], "待つ人がいなければ、話し続けられる");
+  await nodes[3]!.send({ type: "mic-request" });
+  env.hub.sweep();
+  assert.deepEqual(list(), [[6, 7, 1, 3], []]);
+  await nodes[6]!.send({ type: "leave" });
+  assert.deepEqual(list(), [[7, 1, 3], []]);
+});
+
+test("次へ渡さない人ばかりのルームは、直接繋がれる人数までにする", async () => {
+  const env = setup({ directMembers: 4 });
+  const room = await newRoom();
+  const phone = async () => {
+    const me = await createIdentity();
+    const c = env.connect();
+    await c.send(await joinMessage(c.challenge(), room, me, { forward: false }));
+    return c;
+  };
+  for (let i = 0; i < 4; i++) assert.equal(reason((await phone()).last()), "welcome");
+  assert.equal(reason((await phone()).last()), "room-full");
+});
+
 test("人数・接続数・参加回数・メッセージ数の上限を守る", async () => {
   const room = await newRoom();
   const small = setup({ roomMembers: 2 });

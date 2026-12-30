@@ -27,6 +27,15 @@ export interface TurnAccess {
   rate: number;
 }
 
+/** 誰と繋がるか。設計は docs/DESIGN.md の 7.2。 */
+export interface Assignment {
+  /** 全員と繋がる。false なら peers とだけ繋がる。 */
+  all: boolean;
+  peers: string[];
+  /** 受け取ったものを、次へ渡すか。 */
+  forward: boolean;
+}
+
 export interface SignalContent {
   /** 署名したままの JSON。中継する側は解釈しない。 */
   body: string;
@@ -45,6 +54,8 @@ export type JoinMessage = {
   /** ノードが接続したつもりの URL。別のスーパーノードへの使い回しを防ぐ。 */
   server: string;
   signature: string;
+  /** 次へ渡す役を引き受けるか。省けば引き受ける。 */
+  forward?: boolean;
 };
 
 export type ClientMessage =
@@ -52,11 +63,19 @@ export type ClientMessage =
   | ({ type: "signal"; to: string } & SignalContent)
   | { type: "turn-credentials" }
   | { type: "alive" }
+  /** 話したい。全員直接のルームでも送る。ピアリレーに切り替わったときの順番になる。 */
+  | { type: "mic-request" }
+  | { type: "mic-release" }
   | { type: "leave" };
 
 export type ServerMessage =
   | { type: "hello"; version: number; challenge: string }
-  | { type: "welcome"; members: Member[]; turn: TurnAccess }
+  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment }
+  | ({ type: "topology" } & Assignment)
+  /** ピアリレーのルームで、話してよい人と、順番を待つ人。早い順。limit は、同時に話せる人数。 */
+  | { type: "speakers"; speakers: string[]; waiting: string[]; limit: number }
+  /** 待っている人がいるので、話す時間を終わらせた。 */
+  | { type: "mic-expired" }
   | { type: "member-join"; member: Member }
   | { type: "member-leave"; nodeId: string }
   | ({ type: "signal"; from: string } & SignalContent)
@@ -94,13 +113,16 @@ export function parseClientMessage(text: string): ClientMessage | null {
         isBytes(m.publicKey, PUBLIC_KEY_SIZE) &&
         isBytes(m.proof, HASH_SIZE) &&
         typeof m.server === "string" &&
-        isBytes(m.signature, SIGNATURE_SIZE)
+        isBytes(m.signature, SIGNATURE_SIZE) &&
+        (m.forward === undefined || typeof m.forward === "boolean")
         ? (m as ClientMessage)
         : null;
     case "signal":
       return isBytes(m.to, ID_SIZE) && isSignal(m) ? (m as ClientMessage) : null;
     case "turn-credentials":
     case "alive":
+    case "mic-request":
+    case "mic-release":
     case "leave":
       return { type: m.type };
     default:
@@ -118,9 +140,16 @@ export function parseServerMessage(text: string): ServerMessage | null {
       return Array.isArray(m.members) &&
         m.members.length <= MAX_MEMBERS &&
         m.members.every(isMember) &&
-        isTurn(m.turn)
+        isTurn(m.turn) &&
+        isAssignment(m.topology)
         ? (m as ServerMessage)
         : null;
+    case "topology":
+      return isAssignment(m) ? (m as ServerMessage) : null;
+    case "mic-expired":
+      return { type: m.type };
+    case "speakers":
+      return isIdList(m.speakers) && isIdList(m.waiting) && Number.isInteger(m.limit) ? (m as ServerMessage) : null;
     case "member-join":
       return isMember(m.member) ? (m as ServerMessage) : null;
     case "member-leave":
@@ -166,6 +195,21 @@ function isMember(value: unknown): boolean {
     isBytes(m.publicKey, PUBLIC_KEY_SIZE) &&
     isBytes(m.proof, HASH_SIZE)
   );
+}
+
+function isAssignment(value: unknown): boolean {
+  const t = value as Fields | null;
+  return (
+    typeof t === "object" &&
+    t !== null &&
+    typeof t.all === "boolean" &&
+    typeof t.forward === "boolean" &&
+    isIdList(t.peers)
+  );
+}
+
+function isIdList(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= MAX_MEMBERS && value.every((id) => isBytes(id, ID_SIZE));
 }
 
 function isTurn(value: unknown): boolean {

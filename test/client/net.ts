@@ -46,6 +46,10 @@ export class Net {
   envelopes = 0;
   controlBytes = 0;
   rtLoss = 0;
+  /** 頼まれたら、割り当てにない相手とも繋ぐ。 */
+  dials = false;
+  /** join(true) の人は、繋がっている全員に次へ渡す。false なら、試験が relayPeers を決める。 */
+  relayToAll = true;
   readonly nodes: Node[] = [];
   readonly random: () => number;
   /** 書き換えて返すと、改ざんになる。null なら捨てる。 */
@@ -109,6 +113,10 @@ export class Net {
       onGap: (from, count, direct) => void node.gaps.push({ from, count, direct }),
       onFileControl: () => {},
       onMic: () => {},
+      onNeedLink: (id) => {
+        const other = this.nodes.find((n) => n.id === id);
+        if (this.dials && other) this.after(200, () => this.link(node, other));
+      },
       onMisbehavior: (neighbor) => void node.accused.push(neighbor),
     };
     const sign: typeof identity.sign = (...args) => {
@@ -161,6 +169,7 @@ export class Net {
   link(a: Node, b: Node): void {
     if (a === b || this.linked(a, b)) return;
     const cable = { cut: false };
+    if (this.relayToAll) for (const [n, o] of [[a, b], [b, a]] as const) n.delivery.relayPeers.push(o.id);
     this.#cables.set(key(a, b), cable);
     for (const [from, to] of [[a, b], [b, a]] as const) {
       const last = { ctl: 0, msg: 0 };

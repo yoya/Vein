@@ -19,14 +19,17 @@ import type { Manifest } from "../protocol/file.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
 import { createRoomKey, isDisplayName, normalizeName, openPrivateRoom } from "../protocol/room.ts";
-import { Delivery } from "./delivery.ts";
+import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
+import { RelayVoice } from "./relay-voice.ts";
 import { Voice } from "./voice.ts";
+import type { MicState } from "./voice.ts";
 
 const TICK = 500;
-/** 紹介が届くのを待つ時間。過ぎたら、名前なしで知らせる。 */
+/** 紹介が届くのを待つ時間。過ぎたら、名前なしで知らせる。まだ誰とも繋がっていなければ、繋がるまで待つ。 */
 const PROFILE_WAIT = 5000;
+const MAX_PROFILE_WAIT = 20_000;
 const MAX_WAITING = 1000;
 const MAX_TEXT_BYTES = 8 * 1024;
 const MAX_LISTED_TYPES = 64;
@@ -57,6 +60,11 @@ export interface JoinOptions {
   profile: Profile;
   /** アプリが独自に使う種類。名前は、自分が持つドメイン名を逆順にしたもので始める。 */
   types?: Record<string, TypeDefinition>;
+  /**
+   * 大人数のルームで、ほかの人に届くものを次へ渡す役を引き受けるか。
+   * 省けば、スマートフォンとタブレットでは断り、ほかでは引き受ける。
+   */
+  forward?: boolean;
   /** 直接の経路を使わない。試験用。 */
   relayOnly?: boolean;
 }
@@ -113,10 +121,13 @@ export interface RoomEvents {
   file: IncomingFile;
   /** 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに起きる。 */
   audio: { from: Member; stream: MediaStream };
-  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。 */
+  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。大人数のルームでは 4 人まで。 */
   speakers: Member[];
-  /** 自分のマイクが入ったか、切れた。マイクを抜かれたときにも切れる。 */
-  mic: { on: boolean };
+  /**
+   * 自分のマイクが入ったか、切れたか、話す順番が変わった。マイクを抜かれたときにも切れる。
+   * 大人数のルームで待っている人がいると、5 分で切れる。
+   */
+  mic: MicState;
   /** このアプリが扱えない種類。 */
   unknown: { from: Member; type: string; version: number };
   /** 届かずに失われたメッセージの数。 */
@@ -129,10 +140,10 @@ export interface RoomEvents {
 }
 
 /** 自分のマイク。 */
-export interface Mic {
-  readonly on: boolean;
+export interface Mic extends Readonly<MicState> {
   /**
-   * 話し始める。利用者に許可を求めて、マイクを開く。
+   * 話し始める。利用者に許可を求めて、マイクを開く。大人数のルームでは、順番が来て話し始めるまで待つ。
+   * 待つ間に release を呼ぶと、話さずに終わる。
    * track を渡すと、マイクの代わりにそれを送る。渡した track は、release しても止めない。
    */
   request(options?: { track?: MediaStreamTrack }): Promise<void>;
@@ -204,11 +215,7 @@ export class Room {
   #mesh!: Mesh;
   #ticker: ReturnType<typeof setInterval> | undefined;
   #left = false;
-  readonly #voice = new Voice({
-    onMic: (on) => this.#emit("mic", { on }),
-    onChange: () => this.#updateSpeakers(),
-    setTrack: (track) => this.#mesh.setMic(track),
-  });
+  #voice!: Voice;
   /** アプリに渡した音声。 */
   #heard = new Map<string, MediaStream>();
 
@@ -251,9 +258,21 @@ export class Room {
     await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
   }
 
-  /** 位置やカーソルのように、最新の値だけが届けばよいものを送る。毎秒 10 回までに間引く。 */
-  publish(type: string, data: unknown): void {
-    this.#delivery.publish(this.#encode(type, data));
+  /**
+   * 位置やカーソルのように、最新の値だけが届けばよいものを送る。毎秒 10 回までに間引く。
+   * scope を near にすると、setNear で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる。
+   */
+  publish(type: string, data: unknown, { scope = "all" }: { scope?: "all" | "near" } = {}): void {
+    this.#delivery.publish(this.#encode(type, data), scope === "near");
+  }
+
+  /** 近くにいる人を選ぶ。8 人まで。次に呼ぶまで、その人たちと直接繋がり続ける。 */
+  setNear(nodeIds: string[]): void {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    const near = [...new Set(nodeIds)];
+    if (near.length > MAX_NEAR) throw new VeinError("invalid-data", `近くの人は ${MAX_NEAR} 人まで`);
+    if (!near.every((id) => this.#entries.has(id))) throw new VeinError("not-member", "ルームにいない人");
+    this.#delivery.setNear(near);
   }
 
   /** ファイルか画像を送る。20 MB まで。知らせ終わったら終わる。中身は、相手が受け取り始めてから送る。 */
@@ -291,7 +310,13 @@ export class Room {
     const voice = this.#voice;
     return {
       get on() {
-        return voice.on;
+        return voice.state.on;
+      },
+      get waiting() {
+        return voice.state.waiting;
+      },
+      get full() {
+        return voice.state.full;
       },
       request: async ({ track } = {}) => {
         if (this.#left) throw new VeinError("left", "ルームを離れた後");
@@ -325,7 +350,7 @@ export class Room {
     return Promise.all(ids.map(async (nodeId) => ({ nodeId, path: await this.#mesh.path(nodeId) })));
   }
 
-  async #start(supernode: string, roomKey: Bytes, { profile, relayOnly }: JoinOptions): Promise<void> {
+  async #start(supernode: string, roomKey: Bytes, { profile, relayOnly, forward }: JoinOptions): Promise<void> {
     const name = normalizeName(profile.name);
     if (name === null) throw new VeinError("invalid-data", "名前は 1〜64 文字で、制御文字などを含まない");
     if (!isTypeName(profile.app)) throw new VeinError("invalid-data", "アプリの名前が正しくない");
@@ -341,7 +366,11 @@ export class Room {
         onProfile: (from, content) => this.#receiveProfile(from, content),
         onGap: (from, count) => this.#whenKnown(from, (member) => this.#emit("gap", { from: member, count })),
         onMic: (from, on) => this.#voice.receive(from, on),
-        onFileControl: (from, control) => this.#files.receive(from, control),
+        onFileControl: (from, control) => {
+          if (control.type === "want") this.#mesh.need(from);
+          this.#files.receive(from, control);
+        },
+        onNeedLink: (nodeId) => this.#mesh?.need(nodeId),
         onMisbehavior: (neighbor) => {
           this.#mesh.drop(neighbor);
           this.#emit("security-error", { nodeId: neighbor, detail: "不正なデータを繰り返し送ってきた" });
@@ -352,8 +381,21 @@ export class Room {
     const files = new Files({
       isMember: (nodeId) => this.#entries.has(nodeId),
       onViolation: (neighbor) => delivery.countViolation(neighbor),
+      hasOthers: () => [...this.#entries.keys()].some((id) => !this.#mesh.isOpen(id)),
+      onStuck: (sender) => {
+        const others = [...this.#entries.keys()].filter((id) => !this.#mesh.isOpen(id));
+        const next = others.includes(sender) ? sender : others[Math.floor(Math.random() * others.length)];
+        if (next) this.#mesh.need(next);
+      },
     });
     this.#files = files;
+    this.#voice = new Voice(me.nodeId, {
+      onMic: (state) => this.#emit("mic", state),
+      onChange: () => this.#updateSpeakers(),
+      setTrack: (track) => this.#mesh?.setMic(track),
+      requestMic: (on) => this.#mesh.requestMic(on),
+      openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
+    });
     const types = [FILE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
     await delivery.setProfile({
       type: "vein.profile",
@@ -366,18 +408,29 @@ export class Room {
       identity: me,
       room: keys,
       relayOnly: relayOnly ?? false,
+      forward: forward ?? !isMobile(),
+      onMode: (mode) => {
+        delivery.relay = mode.forward;
+        delivery.relayPeers = mode.peers;
+        this.#voice.setMode(mode);
+      },
+      onSpeakers: (speakers, waiting, limit) => this.#voice.setSpeakers(speakers, waiting, limit),
+      onMicExpired: () => this.#voice.release(),
       onMemberJoin: (peer, older) => {
         delivery.addMember(peer, older);
+        this.#voice.addPeer(peer);
         const { nodeId } = peer;
         this.#entries.set(nodeId, {
           member: { nodeId, name: "", app: "", types: [] },
           announced: false,
           waiting: [],
-          timer: setTimeout(() => this.#announce(nodeId), PROFILE_WAIT),
+          timer: undefined,
         });
+        this.#waitForProfile(nodeId, Date.now() + MAX_PROFILE_WAIT);
       },
       onMemberLeave: (nodeId) => {
         delivery.removeMember(nodeId);
+        this.#voice.removePeer(nodeId);
         const entry = this.#entries.get(nodeId);
         this.#entries.delete(nodeId);
         clearTimeout(entry?.timer);
@@ -396,6 +449,7 @@ export class Room {
       onBulkReady: (nodeId) => files.flush(nodeId),
       onData: (from, channel, data) => {
         if (channel === "bulk" && typeof data !== "string") {
+          this.#mesh.need(from); // 集めている間は、割り当てにない接続も切らない。
           void files.receivePiece(from, new Uint8Array(data));
           return;
         }
@@ -515,6 +569,14 @@ export class Room {
     this.#announce(nodeId);
   }
 
+  #waitForProfile(nodeId: string, end: number): void {
+    this.#entries.get(nodeId)!.timer = setTimeout(() => {
+      const linked = [...this.#entries.keys()].some((id) => this.#mesh?.isOpen(id));
+      if (linked || Date.now() >= end) this.#announce(nodeId);
+      else this.#waitForProfile(nodeId, end);
+    }, PROFILE_WAIT);
+  }
+
   #announce(nodeId: string): void {
     const entry = this.#entries.get(nodeId);
     if (!entry || entry.announced) return;
@@ -572,6 +634,13 @@ export class Room {
       console.error(`vein: ${what} の処理中のエラー`, error);
     }
   }
+}
+
+/** 電池と通信量を、ほかの人のために使わせない。 */
+function isMobile(): boolean {
+  const { userAgent, maxTouchPoints } = navigator;
+  // iPad は、Mac と名乗る。
+  return /Android|iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
 }
 
 function enable(stream: MediaStream, enabled: boolean): void {

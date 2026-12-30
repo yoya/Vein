@@ -26,7 +26,7 @@ export async function bundleSamples(supernode: string): Promise<Map<string, stri
       let text = await readFile(join(ROOT, folder, file), "utf8");
       if (file.endsWith(".ts")) text = stripTypeScriptTypes(text);
       if (!file.endsWith(".css")) {
-        text = text.replace(/((?:from|import) "\.[^"]*|src="[^"]*)\.ts"/g, '$1.js"');
+        text = text.replace(/((?:from |import |new URL\()"\.[^"]*|src="[^"]*)\.ts"/g, '$1.js"');
         text = text.replace(LOCAL, () => JSON.stringify(supernode));
       }
       files.set(`${folder}/${file.replace(/\.ts$/, ".js")}`, text);
