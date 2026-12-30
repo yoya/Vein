@@ -24,6 +24,9 @@ test("公開用の設定を読み、書かなかった項目には安全な値�
     [tls.url, tls.host, tls.port, tls.turnName, tls.turnBind, tls.turnPort, tls.nodes, tls.relayMbps],
     ["wss://vein.example.org:4848/", undefined, 4848, "vein.example.org", "0.0.0.0", 3478, 300, 200],
   );
+  assert.deepEqual([tls.publicRooms, tls.publicList], [false, false], "許していない公開ルームが使える");
+  const open = read({ ...TLS, publicRooms: true, publicList: true });
+  assert.deepEqual([open.publicRooms, open.publicList], [true, true]);
   const ports = (value: object) => { const { url, port } = read(value); return [url, port]; };
   assert.deepEqual(ports({ ...TLS, url: "wss://vein.example.org:8443" }), ["wss://vein.example.org:8443/", 8443], "URL のポートに合わせる");
   assert.deepEqual(ports({ ...TLS, url: "wss://vein.example.org:443" }), ["wss://vein.example.org/", 443], "443 を直接使う");
@@ -50,6 +53,8 @@ test("公開用の設定に少しでもおかしな点があれば、起動し�
     "プロキシが空": { ...PROXY, proxies: [] },
     "誰でもプロキシ": { ...PROXY, proxies: ["0.0.0.0/0"] },
     "プロキシが名前": { ...PROXY, proxies: ["localhost"] },
+    "公開ルームが文字列": { ...TLS, publicRooms: "true" },
+    "一覧だけ": { ...TLS, publicList: true },
     "一覧": [],
     "null": null,
   };

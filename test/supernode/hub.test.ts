@@ -5,9 +5,9 @@ import { createIdentity } from "../../src/protocol/identity.ts";
 import type { Identity } from "../../src/protocol/identity.ts";
 import { JOIN_LABEL, joinParts } from "../../src/protocol/messages.ts";
 import type { ServerMessage } from "../../src/protocol/messages.ts";
-import { createRoomKey, openPrivateRoom } from "../../src/protocol/room.ts";
+import { createRoomKey, openPrivateRoom, publicRoomId } from "../../src/protocol/room.ts";
 import type { PrivateRoom } from "../../src/protocol/room.ts";
-import { Hub } from "../../src/supernode/hub.ts";
+import { Hub, PUBLIC_ROOM_LIMITS } from "../../src/supernode/hub.ts";
 import type { HubLimits } from "../../src/supernode/hub.ts";
 
 const SERVER = "ws://localhost:8787/";
@@ -79,7 +79,7 @@ test("参加すると、先にいた参加者の一覧と中継の情報が届�
   const joined = a.last();
   assert.ok(joined.type === "member-join");
   assert.equal(joined.member.nodeId, b.me.nodeId);
-  assert.ok(await room.verifyMember(b.me.publicKey, fromBase64Url(joined.member.proof)!));
+  assert.ok(await room.verifyMember(b.me.publicKey, fromBase64Url(joined.member.proof!)!));
 });
 
 test("署名・資格・宛先のどれが違っても参加できない", async () => {
@@ -312,4 +312,72 @@ test("人数・接続数・参加回数・メッセージ数の上限を守る",
   const flood = await enter(setup(), room);
   for (let i = 0; i < 500; i++) await flood.send({ type: "alive" });
   assert.equal(reason(flood.last()), "rate-limited");
+});
+
+async function enterPublic(env: Env, name: string, { ip, list, me }: { ip?: string; list?: string; me?: Identity } = {}) {
+  const identity = me ?? (await createIdentity());
+  const roomId = await publicRoomId(name);
+  const c = env.connect(ip);
+  await c.send({
+    type: "join", version: 1, roomId, publicKey: toBase64Url(identity.publicKey), server: SERVER,
+    signature: toBase64Url(await identity.sign(JOIN_LABEL, ...joinParts(c.challenge(), roomId, SERVER))),
+    public: list === undefined ? {} : { list },
+  });
+  return { ...c, me: identity, roomId };
+}
+
+async function list(env: Env) {
+  const c = env.connect("10.9.9.9");
+  await c.send({ type: "list" });
+  const m = c.last();
+  assert.ok(m.type === "list");
+  c.close();
+  return m;
+}
+
+test("public room は、許した場合だけ使え、作った人が載せたものだけが、人数の多い順に一覧に出る", async () => {
+  const off = setup();
+  assert.equal(reason((await enterPublic(off, "広場")).last()), "public-off");
+  assert.deepEqual(await list(off), { type: "list", open: false, rooms: [] });
+
+  const env = setup({ publicRooms: PUBLIC_ROOM_LIMITS });
+  await enter(env, await newRoom());
+  const first = await enterPublic(env, "広場", { list: "広場" });
+  assert.equal((first.last() as { listed?: boolean }).listed, true);
+  await enterPublic(env, "隠れ家");
+  assert.equal(((await enterPublic(env, "隠れ家", { list: "隠れ家" })).last() as { listed?: boolean }).listed, false, "後から来た人が載せた");
+  await enterPublic(env, "人気", { list: "人気" });
+  const guest = await enterPublic(env, "人気");
+  assert.equal(guest.last().type, "welcome");
+  assert.deepEqual(await list(env), { type: "list", open: true, rooms: [{ name: "人気", members: 2 }, { name: "広場", members: 1 }] });
+  await first.send({ type: "leave" });
+  assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["人気"], "空になっても残った");
+
+  // 名前と中身の食い違い、使えない名前、private room との取り違え。
+  assert.equal(reason((await enterPublic(env, "A", { list: "B" })).last()), "bad-request");
+  assert.equal(reason((await enterPublic(env, "A", { list: "\u202eA" })).last()), "bad-request");
+  const room = await newRoom();
+  await enter(env, room);
+  const me = await createIdentity();
+  const c = env.connect();
+  await c.send(await joinMessage(c.challenge(), room, me, { admission: undefined, proof: undefined, public: {} }));
+  assert.equal(reason(c.last()), "denied", "鍵のない人が private room に入った");
+  const both = env.connect();
+  await both.send(await joinMessage(both.challenge(), room, me, { public: {} }));
+  assert.equal(reason(both.last()), "bad-request");
+});
+
+test("public room には、人数・接続・参加の回数・一覧に載せる数の、厳しい上限がある", async () => {
+  const perIp = { connections: 100, joinsPerMinute: 100 };
+  const env = setup({ perIp, publicRooms: { ...PUBLIC_ROOM_LIMITS, roomMembers: 2, perIp: { connections: 4, joinsPerMinute: 6, listed: 1 } } });
+  await enterPublic(env, "A", { ip: "1", list: "A" });
+  assert.equal(((await enterPublic(env, "B", { ip: "1", list: "B" })).last() as { listed?: boolean }).listed, false);
+  assert.equal((await enterPublic(env, "A", { ip: "1" })).last().type, "welcome");
+  assert.equal(reason((await enterPublic(env, "A", { ip: "2" })).last()), "room-full");
+  assert.equal((await enterPublic(env, "C", { ip: "1" })).last().type, "welcome");
+  assert.equal(reason((await enterPublic(env, "D", { ip: "1" })).last()), "rate-limited", "接続の数");
+  assert.equal((await enter(env, await newRoom(), undefined, "1")).last().type, "welcome", "private room まで断った");
+  await enterPublic(env, "D", { ip: "1" });
+  assert.equal(reason((await enterPublic(env, "D", { ip: "1" })).last()), "rate-limited", "参加の回数");
+  assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["A"]);
 });

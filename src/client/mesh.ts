@@ -16,7 +16,7 @@ import {
   signalParts,
 } from "../protocol/messages.ts";
 import type { Assignment, ClientMessage, Member, TurnAccess } from "../protocol/messages.ts";
-import type { PrivateRoom } from "../protocol/room.ts";
+import type { PrivateRoom, PublicRoom } from "../protocol/room.ts";
 import { PeerLink } from "./peer-link.ts";
 import type { ChannelName } from "./peer-link.ts";
 import { parseSignal } from "./signals.ts";
@@ -90,7 +90,11 @@ export interface Mode {
 export interface MeshOptions extends MeshEvents {
   supernode: string;
   identity: Identity;
-  room: PrivateRoom;
+  room: PrivateRoom | PublicRoom;
+  /** public room の名前。 */
+  publicName?: string | undefined;
+  /** 一覧に載せるか。最初に入った人の分だけが効く。 */
+  list?: boolean;
   /** 直接の経路を使わない。試験用。 */
   relayOnly?: boolean;
   /** 次へ渡す役を引き受けるか。省けば引き受ける。 */
@@ -118,7 +122,9 @@ interface Remote {
 export class Mesh {
   readonly nodeId: string;
   readonly #me: Identity;
-  readonly #room: PrivateRoom;
+  readonly #room: PrivateRoom | PublicRoom;
+  /** この public room が、一覧に載っているか。入るまでは、載せたいか。スーパーノードが再起動しても、同じに戻る。 */
+  listed: boolean;
   readonly #options: MeshOptions;
   readonly #remotes = new Map<string, Remote>();
   /** 相手ごとの最後の接続番号。古い offer の使い回しを防ぐため、相手が去っても消さない。 */
@@ -153,6 +159,7 @@ export class Mesh {
     this.#options = options;
     this.#me = options.identity;
     this.#room = options.room;
+    this.listed = options.list ?? false;
     this.nodeId = options.identity.nodeId;
     this.#watch = setInterval(() => this.#check(), 5 * SECOND);
     document.addEventListener("visibilitychange", this.#onReturn);
@@ -268,22 +275,25 @@ export class Mesh {
     switch (message.type) {
       case "hello": {
         if (message.version !== PROTOCOL_VERSION) return this.#fail("version");
-        const { roomId, admission } = this.#room;
+        const room = this.#room;
+        const { roomId } = room;
         const server = this.#options.supernode;
         const parts = joinParts(message.challenge, roomId, server);
         return this.#post({
           type: "join",
           version: PROTOCOL_VERSION,
           roomId,
-          admission: toBase64Url(admission),
+          ...(room.admission
+            ? { admission: toBase64Url(room.admission), proof: toBase64Url(await room.proveMember(this.#me.publicKey)) }
+            : { public: this.listed ? { list: this.#options.publicName } : {} }),
           publicKey: toBase64Url(this.#me.publicKey),
-          proof: toBase64Url(await this.#room.proveMember(this.#me.publicKey)),
           server,
           signature: toBase64Url(await this.#me.sign(JOIN_LABEL, ...parts)),
           forward: this.#options.forward ?? true,
         });
       }
       case "welcome":
+        this.listed = message.listed ?? false;
         return this.#welcome(message.members, message.turn, message.topology);
       case "topology":
         return this.#setTopology(message);
@@ -348,8 +358,9 @@ export class Mesh {
     if (nodeId === this.nodeId) return;
     const publicKey = fromBase64Url(member.publicKey)!;
     const peer = await readPeer(publicKey);
-    const proof = fromBase64Url(member.proof)!;
-    if (peer?.nodeId !== nodeId || !(await this.#room.verifyMember(publicKey, proof))) {
+    const proof = member.proof === undefined ? undefined : fromBase64Url(member.proof)!;
+    const allowed = !this.#room.admission || (proof !== undefined && (await this.#room.verifyMember(publicKey, proof)));
+    if (peer?.nodeId !== nodeId || !allowed) {
       this.#options.onSecurityError?.("ルーム鍵を知らない参加者", nodeId);
       return;
     }

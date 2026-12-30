@@ -2,7 +2,7 @@
 
 import { Mesh } from "/src/client/mesh.ts";
 import { fromBase64Url } from "/src/protocol/bytes.ts";
-import { VeinError, createRoom, describeInvite, joinRoom } from "/src/client/index.ts";
+import { VeinError, createRoom, describeInvite, joinRoom, listRooms } from "/src/client/index.ts";
 import { createIdentity, readPeer } from "/src/protocol/identity.ts";
 import { createRoomKey, openPrivateRoom } from "/src/protocol/room.ts";
 import { formatInvite } from "/src/protocol/invite.ts";
@@ -772,6 +772,92 @@ const tests = {
     for (const c of [a, b]) c.frame.remove();
   },
 
+  async "API：public room を作り、一覧から入り、文字が届く"() {
+    const name = `広場 ${crypto.randomUUID()}`;
+    const options = (who) => ({ supernode: config.main, profile: { name: who, app: "org.example.t" } });
+    const made = await createRoom({ ...options("A"), kind: "public", roomName: name, list: true });
+    check(made.room.listed && made.room.kind === "public" && made.room.roomName === name, "一覧に載らない");
+    const hidden = await createRoom({ ...options("A"), kind: "public", roomName: `${name}2` });
+    const { open, rooms } = await listRooms(config.main);
+    const found = rooms.filter((r) => r.name.startsWith(name));
+    check(open && found.length === 1 && found[0].members === 1 && found[0].invite === made.invite, `一覧が違う: ${JSON.stringify(found)}`);
+    check(describeInvite(made.invite).exposesIpToStrangers, "見知らぬ人に見えることを示さない");
+    const b = await joinRoom(found[0].invite, options("B"));
+    const got = [];
+    b.on("message", (m) => got.push(m.data.text));
+    await made.room.send("vein.text", { text: "やあ" });
+    await until("文字が届く", () => got.join() === "やあ");
+    check((await codeOf(b.setRoomName("別"))) === "not-supported", "名前が変わった");
+    for (const room of [made.room, hidden.room, b]) room.leave();
+  },
+
+  async "サンプルの左の欄：公開ルームを作り、一覧から選んで入り、切り替え、出る。別のスーパーノードの分は、参加者から伝わる"() {
+    const name = `公園 ${crypto.randomUUID().slice(0, 8)}`;
+    const lists = (c) => [...c.page.document.querySelectorAll("#rooms ul")];
+    const pick = (c, i, label) => [...lists(c)[i].querySelectorAll("li button")].find((b) => b.textContent === label);
+    const inner = (c) => c.page.document.querySelector("iframe.shown")?.contentDocument;
+    const say = (doc, text) => {
+      doc.querySelector("[name=text]").value = text;
+      doc.querySelector("#compose").requestSubmit();
+    };
+    const a = await openChat("Ann");
+    await enter(a);
+    // 試験の枠は sessionStorage を共有する。別の人として、入る前の確かめから始める。
+    const forget = () => {
+      for (const key of Object.keys(sessionStorage)) if (key.startsWith("public@")) sessionStorage.removeItem(key);
+    };
+    const create = [...a.page.document.querySelectorAll("#rooms > button")].at(-1);
+    await until("公開ルームを作れる", () => !create.hidden);
+    create.click();
+    a.find("dialog input").value = name;
+    a.find("dialog [type=checkbox]").checked = true;
+    a.find("dialog form").requestSubmit();
+    await until("公開ルームに入る前に確かめる", () => inner(a)?.querySelector("dialog[open]")?.textContent.includes("見知らぬ人"));
+    inner(a).querySelector("dialog button").click();
+    await until("参加中が 2 つになる", () => lists(a)[0].children.length === 2 && pick(a, 0, name) && !inner(a).querySelector("dialog"));
+    check(!pick(a, 1, name), "参加中のものが、下にも出た");
+
+    const b = await openChat("Ben");
+    await enter(b);
+    await until("参加していない公開ルームに出る", () => pick(b, 1, name));
+    forget();
+    pick(b, 1, name).click();
+    await until("確かめる", () => inner(b)?.querySelector("dialog[open]"));
+    inner(b).querySelector("dialog button").click();
+    await until("上に移る", () => pick(b, 0, name) && !pick(b, 1, name) && !inner(b).querySelector("dialog"));
+    say(inner(b), "公園の話");
+    await until("公開ルームで文字が届く", () => inner(a).querySelector("#log").textContent.includes("公園の話"));
+    check(!a.text("#log").includes("公園の話"), "別のルームにも出た");
+    lists(a)[0].querySelector("button").click();
+    check(!inner(a), "最初のルームに戻らない");
+
+    // a が別のスーパーノードの private room にも入ると、そこの人に、公開ルームが伝わる。
+    const { room, invite } = await createRoom({ supernode: config.mixed, profile: { name: "Host", app: "org.example.t" }, types: { "org.example.rooms": { version: 1, check: Array.isArray } } });
+    const heard = [];
+    room.on("value", ({ data }) => heard.push(...data.map((r) => describeInvite(r.invite).roomName)));
+    const c = await openChat("Cat", invite.slice(invite.indexOf("#")));
+    await enter(c);
+    const park = await listRooms(config.main);
+    const known = park.rooms.filter((r) => r.name === name).map(({ invite, members }) => ({ invite, members }));
+    // 最新の値は、繋がっている人にだけ届く。繋がるまで繰り返す。
+    const telling = setInterval(() => room.publish("org.example.rooms", known), 500);
+    await until("参加者から伝わる", () => lists(c)[1].textContent.includes("Host から") && pick(c, 1, name));
+    clearInterval(telling);
+    forget();
+    pick(c, 1, name).click();
+    await until("確かめる", () => inner(c)?.querySelector("dialog[open]"));
+    inner(c).querySelector("dialog button").click();
+    await until("入った人が、別のスーパーノードの人に教える", () => heard.includes(name));
+
+    a.page.location.reload();
+    await new Promise((resolve) => (a.frame.onload = resolve));
+    await until("読み込み直しても、両方に戻る", () => a.find("#rooms") && lists(a)[0].children.length === 2 && !lists(a)[0].textContent.includes("入る前"));
+    [...lists(a)[0].children].find((li) => li.textContent.includes(name)).querySelector("button:last-child").click();
+    await until("出る", () => lists(a)[0].children.length === 1 && lists(b)[0].textContent.includes("1 人"));
+    room.leave();
+    for (const chat of [a, b, c]) chat.frame.remove();
+  },
+
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
     const a = await openChat("Alice");
     await enter(a);
@@ -1116,11 +1202,11 @@ const tests = {
       await codeOf(a.send("vein.text", { text: "x" }, { to: "AAAAAAAAAAAAAAAAAAAAAA" })),
       await codeOf(joinRoom("#vein=x", { profile: { name: "x", app: "x" } })),
       await codeOf(joinRoom(invite, { profile: { name: "a\nb", app: "x" } })),
-      await codeOf(createRoom({ supernode: config.main, kind: "public", profile: { name: "x", app: "x" } })),
+      await codeOf(createRoom({ supernode: config.main, kind: "public", profile: { name: "x", app: "x" } })), // 名前がない
     ];
     a.leave();
     codes.push(await codeOf(a.send("vein.text", { text: "x" })));
-    const expected = "invalid-data,invalid-data,invalid-data,invalid-data,too-large,not-member,invalid-invite,invalid-data,not-supported,left";
+    const expected = "invalid-data,invalid-data,invalid-data,invalid-data,too-large,not-member,invalid-invite,invalid-data,invalid-room-name,left";
     check(codes.join() === expected, `理由が違う: ${codes}`);
   },
 

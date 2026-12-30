@@ -123,7 +123,7 @@ for (const { engine, command, args, shard, shards } of launchers) {
       response.end(html.replace("ws://127.0.0.1:8787/", main.url));
     } else if (/^\/built\/[a-z-]+(\/[a-z-]+)+(\/|\.(js|css|html))/.test(request.url!)) {
       // 書き出したものをそのまま、npm run serve と同じ制限を付けて配る。試験の枠に入れることだけは許す。
-      response.setHeader("content-security-policy", PAGE_HEADERS["content-security-policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+      response.setHeader("content-security-policy", PAGE_HEADERS["content-security-policy"]);
       const path = new URL(request.url!, "http://localhost").pathname.replace(/\/$/, "/index.html");
       const type = { js: "text/javascript", css: "text/css", html: "text/html" }[path.split(".").pop()!];
       response.setHeader("content-type", `${type}; charset=utf-8`);

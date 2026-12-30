@@ -2,7 +2,7 @@
 
 ブラウザのアプリに、リアルタイムの共有を組み込むための文書です。最小のコード、場面ごとの例、すべての API の順に説明します。
 
-Vein は開発中です。npm のパッケージはまだなく、手元の PC の中だけで試せます。public room は、まだ使えません。
+Vein は開発中です。npm のパッケージはまだなく、手元の PC の中だけで試せます。
 
 ## 1. 最小のコード
 
@@ -257,8 +257,10 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | 関数 | 内容 |
 |---|---|
 | `createRoom({ supernode, …入るときの指定 })` | ルームを作って入り、`{ room, invite }` を返す。`invite` は `#vein=…` の形で、どのページの URL の後ろにも付けられる |
+| `createRoom({ supernode, kind: "public", roomName, list, … })` | 公開ルームを作る。ルーム名を知っていれば誰でも入れ、同じ名前のルームがあればそこに入る。`list` を `true` にすると `listRooms` に載る。省けば載らない。見知らぬ人に IP アドレスが見え、スーパーノードの運用者は会話を見ることができる |
+| `listRooms(supernode)` | ルームに入らずに `{ open, rooms }` を返す。`open` は公開ルームを使えるか。`rooms` の各項目は `{ name, members, invite }` で、`invite` を `joinRoom` に渡せる |
 | `joinRoom(invite, 入るときの指定)` | 招待 URL の全体か `#vein=…` の部分を渡して入り、`Room` を返す |
-| `describeInvite(invite)` | 接続せずに `{ kind, supernode, exposesIpToStrangers }` を返す |
+| `describeInvite(invite)` | 接続せずに `{ kind, supernode, roomName, exposesIpToStrangers }` を返す。`roomName` は公開ルームだけ |
 
 | 入るときの指定 | 内容 |
 |---|---|
@@ -283,8 +285,9 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
+| `kind`、`listed` | `"private"` か `"public"`。公開ルームの一覧に載っているか |
 | `roomName` | 画面に出すルーム名。まだなければ `undefined` |
-| `setRoomName(name)` | ルーム名を変える。参加者なら誰でも変えられ、`room-rename` で全員に伝わる。消すことはできない |
+| `setRoomName(name)` | ルーム名を変える。参加者なら誰でも変えられ、`room-rename` で全員に伝わる。消すことはできない。公開ルームでは変えられない |
 | `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける。終わると、`removeFile` に使う ID を返す |
 | `removeFile(id)` | 自分が送ったファイルを消す。相手には `file-remove` で伝わる |
 | `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
@@ -352,7 +355,8 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `mic-denied` | マイクの使用を断られた |
 | `mic-unavailable` | マイクがない、ほかのアプリが使っている、HTTPS でも `localhost` でもないページ |
 | `left` | ルームを離れた後に使った |
-| `not-supported` | まだ使えない機能（public room） |
+| `not-supported` | 使えない操作（公開ルームの名前の変更） |
+| `public-off` | このスーパーノードでは公開ルームを使えない |
 
 ### 上限
 

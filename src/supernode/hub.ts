@@ -7,14 +7,16 @@ import { readPeer } from "../protocol/identity.ts";
 import {
   CHALLENGE_SIZE,
   JOIN_LABEL,
+  MAX_LISTED_ROOMS,
   PROTOCOL_VERSION,
   joinParts,
   parseClientMessage,
 } from "../protocol/messages.ts";
-import type { ErrorReason, JoinMessage, Member, ServerMessage, TurnAccess } from "../protocol/messages.ts";
+import type { ErrorReason, JoinMessage, ListedRoom, Member, ServerMessage, TurnAccess } from "../protocol/messages.ts";
+import { publicRoomId } from "../protocol/room.ts";
 import { Buckets } from "./buckets.ts";
 import { Topology } from "./topology.ts";
-import type { TurnCredentials } from "./turn.ts";
+import type { Rates, TurnCredentials } from "./turn.ts";
 
 const SECOND = 1000;
 const JOIN_DEADLINE = 10 * SECOND;
@@ -36,7 +38,25 @@ export interface HubLimits {
   rejoinGrace: number;
   /** 1 つの IP からの上限。null なら制限しない（手元用。全ノードが同じ IP になるため）。 */
   perIp: { connections: number; joinsPerMinute: number } | null;
+  /** null なら、public room を使わせない。 */
+  publicRooms: PublicRoomLimits | null;
 }
+
+export interface PublicRoomLimits {
+  roomMembers: number;
+  /** 一覧を使えるか。 */
+  list: boolean;
+  /** 1 つの IP からの上限。perIp が null なら使わない。listed は、一覧に載せられる数。 */
+  perIp: { connections: number; joinsPerMinute: number; listed: number };
+  relay: Rates;
+}
+
+export const PUBLIC_ROOM_LIMITS: PublicRoomLimits = {
+  roomMembers: 50,
+  list: true,
+  perIp: { connections: 5, joinsPerMinute: 10, listed: 3 },
+  relay: { nodeRate: 1_000_000 / 8, roomRate: 10_000_000 / 8 },
+};
 
 export const DEFAULT_HUB_LIMITS: HubLimits = {
   roomMembers: 100,
@@ -45,10 +65,11 @@ export const DEFAULT_HUB_LIMITS: HubLimits = {
   nodes: 300,
   rejoinGrace: 60 * SECOND,
   perIp: { connections: 20, joinsPerMinute: 30 },
+  publicRooms: null,
 };
 
 export interface HubOptions {
-  turn: { issue(room: string, node: string): TurnCredentials; revoke(room: string, node: string): void };
+  turn: { issue(room: string, node: string, rates?: Rates): TurnCredentials; revoke(room: string, node: string): void };
   turnUrls: string[];
   /** ノードから見た、このスーパーノードの URL。 */
   servers: string[];
@@ -72,7 +93,10 @@ interface Participant {
 
 interface Room {
   id: string;
-  admissionHash: Buffer;
+  /** private room だけ。 */
+  admissionHash: Buffer | undefined;
+  /** 一覧に載せる名前と、載せた人の IP。 */
+  listed: { name: string; ip: string } | undefined;
   participants: Map<string, Participant>;
   topology: Topology;
   /** 話したい人。早い順で、前から speakers 人が話せる。since は、話せるようになった時刻。 */
@@ -86,6 +110,7 @@ export class Hub {
   readonly #rooms = new Map<string, Room>();
   readonly #sessions = new Set<Session>();
   readonly #joins = new Buckets();
+  readonly #publicJoins = new Buckets();
 
   constructor(options: HubOptions) {
     this.#options = options;
@@ -136,6 +161,7 @@ export class Hub {
       this.#releaseMic(room, longest.nodeId);
     }
     this.#joins.sweep(now);
+    this.#publicJoins.sweep(now);
   }
 
   async #handle(session: Session, text: string): Promise<void> {
@@ -144,6 +170,7 @@ export class Hub {
     const message = parseClientMessage(text);
     if (!message) return session.fail("bad-request");
     if (message.type === "join") return this.#join(session, message);
+    if (message.type === "list") return session.send({ type: "list", ...this.#list() });
 
     const { room, participant } = session;
     if (!room || !participant) return session.fail("bad-request");
@@ -155,7 +182,7 @@ export class Hub {
         return;
       }
       case "turn-credentials":
-        return session.send({ type: "turn-credentials", turn: this.#turnAccess(room.id, nodeId) });
+        return session.send({ type: "turn-credentials", turn: this.#turnAccess(room, nodeId) });
       case "mic-request":
         if (room.mics.some((m) => m.nodeId === nodeId)) return this.#sendSpeakers(room, [participant]);
         room.mics.push({ nodeId, since: undefined });
@@ -181,7 +208,16 @@ export class Hub {
       return session.fail("rate-limited");
     }
 
+    const { publicRooms } = this.#limits;
+    if (message.public) {
+      if (!publicRooms) return session.fail("public-off");
+      const { joinsPerMinute } = publicRooms.perIp;
+      if (perIp && !this.#publicJoins.take(ip, 1, joinsPerMinute / 60, this.#now(), joinsPerMinute)) return session.fail("rate-limited");
+    }
+
     const { roomId, publicKey, proof, signature } = message;
+    const list = message.public?.list;
+    if (list !== undefined && (await publicRoomId(list)) !== roomId) return session.fail("bad-request");
     const peer = await readPeer(fromBase64Url(publicKey)!);
     const parts = joinParts(session.challenge, roomId, message.server);
     if (!peer || !(await peer.verify(fromBase64Url(signature)!, JOIN_LABEL, ...parts))) {
@@ -190,23 +226,26 @@ export class Hub {
 
     // ここから先は待たない。確かめた状態が、途中で変わらないようにする。
     if (session.closed) return;
-    const admissionHash = createHash("sha256").update(message.admission).digest();
+    const admissionHash = message.admission === undefined ? undefined : createHash("sha256").update(message.admission).digest();
     let room = this.#rooms.get(roomId);
-    if (room && !timingSafeEqual(room.admissionHash, admissionHash)) return session.fail("denied");
+    if (room && !isSame(room.admissionHash, admissionHash)) return session.fail("denied");
 
     const { nodeId } = peer;
     let participant = room?.participants.get(nodeId);
     const isNew = !participant;
     const forward = message.forward ?? true;
     if (!participant) {
+      if (message.public && perIp && this.#publicSessions(ip) >= publicRooms!.perIp.connections) return session.fail("rate-limited");
+      const roomMembers = message.public ? publicRooms!.roomMembers : this.#limits.roomMembers;
       const reachable = room?.topology.canAdd(forward) ?? true;
-      if (!reachable || (room?.participants.size ?? 0) >= this.#limits.roomMembers || this.#nodeCount() >= this.#limits.nodes) {
+      if (!reachable || (room?.participants.size ?? 0) >= roomMembers || this.#nodeCount() >= this.#limits.nodes) {
         return session.fail("room-full");
       }
-      participant = { member: { nodeId, publicKey, proof }, session: undefined, lostAt: undefined };
+      participant = { member: { nodeId, publicKey, ...(proof !== undefined && { proof }) }, session: undefined, lostAt: undefined };
     }
     if (!room) {
-      room = { id: roomId, admissionHash, participants: new Map(), topology: new Topology(this.#limits.directMembers), mics: [] };
+      const listed = list !== undefined && publicRooms!.list && this.#canList(ip) ? { name: list, ip } : undefined;
+      room = { id: roomId, admissionHash, listed, participants: new Map(), topology: new Topology(this.#limits.directMembers), mics: [] };
       this.#rooms.set(roomId, room);
     }
     const previous = participant.session;
@@ -223,8 +262,9 @@ export class Hub {
     session.send({
       type: "welcome",
       members: others.map((p) => p.member),
-      turn: this.#turnAccess(roomId, nodeId),
+      turn: this.#turnAccess(room, nodeId),
       topology: room.topology.get(nodeId),
+      ...(message.public && { listed: room.listed !== undefined }),
     });
     if (isNew) {
       for (const p of others) p.session?.send({ type: "member-join", member: participant.member });
@@ -260,8 +300,28 @@ export class Hub {
     }
   }
 
-  #turnAccess(room: string, node: string): TurnAccess {
-    return { urls: this.#options.turnUrls, ...this.#options.turn.issue(room, node) };
+  #turnAccess(room: Room, node: string): TurnAccess {
+    const rates = room.admissionHash ? undefined : this.#limits.publicRooms?.relay;
+    return { urls: this.#options.turnUrls, ...this.#options.turn.issue(room.id, node, rates) };
+  }
+
+  /** 人数の多い順。 */
+  #list(): { open: boolean; rooms: ListedRoom[] } {
+    const rooms: ListedRoom[] = [];
+    for (const { listed, participants } of this.#rooms.values()) {
+      if (listed) rooms.push({ name: listed.name, members: participants.size });
+    }
+    rooms.sort((a, b) => b.members - a.members);
+    return { open: this.#limits.publicRooms !== null, rooms: rooms.slice(0, MAX_LISTED_ROOMS) };
+  }
+
+  #canList(ip: string): boolean {
+    const mine = [...this.#rooms.values()].filter((r) => r.listed?.ip === ip).length;
+    return !this.#limits.perIp || mine < this.#limits.publicRooms!.perIp.listed;
+  }
+
+  #publicSessions(ip: string): number {
+    return [...this.#sessions].filter((s) => s.connection.ip === ip && s.room && !s.room.admissionHash).length;
   }
 
   #nodeCount(): number {
@@ -289,6 +349,11 @@ export class Hub {
     participant.lostAt = this.#now();
     this.#releaseMic(session.room!, participant.member.nodeId);
   }
+}
+
+/** private room どうしで資格が同じか、どちらも public room か。 */
+function isSame(a: Buffer | undefined, b: Buffer | undefined): boolean {
+  return a && b ? timingSafeEqual(a, b) : a === b;
 }
 
 export class Session {

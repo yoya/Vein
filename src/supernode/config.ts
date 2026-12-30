@@ -23,6 +23,10 @@ export interface PublicConfig {
   nodes: number;
   /** 中継の合計の上限。 */
   relayMbps: number;
+  /** public room を使わせるか。 */
+  publicRooms: boolean;
+  /** public room の一覧を使わせるか。 */
+  publicList: boolean;
 }
 
 export class ConfigError extends Error {}
@@ -30,7 +34,7 @@ export class ConfigError extends Error {}
 /** 番号を書かなかったときのポート。443 は別の Web サーバーが使っていることが多いので避ける。 */
 const DEFAULT_PORT = 4848;
 
-const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps"];
+const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList"];
 
 export function readConfig(text: string): PublicConfig {
   let data: Record<string, unknown>;
@@ -56,6 +60,13 @@ export function readConfig(text: string): PublicConfig {
     }
     return value as number;
   };
+
+  const flag = (key: string): boolean => {
+    const value = data[key] ?? false;
+    if (typeof value !== "boolean") throw new ConfigError(`${key} は true か false にする`);
+    return value;
+  };
+  if (flag("publicList") && !flag("publicRooms")) throw new ConfigError("publicList を使うには、publicRooms も true にする");
 
   const address = string("url");
   const url = address !== undefined && URL.canParse(address) ? new URL(address) : undefined;
@@ -101,6 +112,8 @@ export function readConfig(text: string): PublicConfig {
     proxies: proxies === undefined ? undefined : readProxies(proxies),
     nodes: integer("nodes", 300, 10_000),
     relayMbps: integer("relayMbps", 200, 10_000),
+    publicRooms: flag("publicRooms"),
+    publicList: flag("publicList"),
   };
 }
 

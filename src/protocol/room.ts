@@ -17,6 +17,12 @@ export interface PrivateRoom {
   verifyMember(publicKey: Bytes, proof: Bytes): Promise<boolean>;
 }
 
+/** 鍵がないので、参加者であることを確かめられない。スーパーノードを信頼する。 */
+export interface PublicRoom {
+  roomId: string;
+  admission?: undefined;
+}
+
 export function createRoomKey(): Bytes {
   return crypto.getRandomValues(new Uint8Array(ROOM_KEY_SIZE));
 }

@@ -18,7 +18,8 @@ import {
 import type { Manifest } from "../protocol/file.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
-import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPrivateRoom } from "../protocol/room.ts";
+import type { Invite } from "../protocol/invite.ts";
+import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPrivateRoom, publicRoomId } from "../protocol/room.ts";
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
@@ -71,7 +72,7 @@ interface RoomName {
 
 export interface JoinOptions {
   profile: Profile;
-  /** 画面に出すルーム名。64 文字まで。すでに名前のあるルームでは、使われない。 */
+  /** private room で、画面に出すルーム名。64 文字まで。すでに名前のあるルームでは、使われない。 */
   roomName?: string;
   /** アプリが独自に使う種類。名前は、自分が持つドメイン名を逆順にしたもので始める。 */
   types?: Record<string, TypeDefinition>;
@@ -188,34 +189,36 @@ const STANDARD_TYPES: Record<string, TypeDefinition> = {
   },
 };
 
+/**
+ * public room は、roomName でほかのルームと見分ける。同じ名前のルームがすでにあれば、それに入る。
+ * list を true にすると、listRooms で誰にでも見える。見知らぬ人が入り、IP アドレスが互いに見える。
+ */
 export async function createRoom(
-  options: JoinOptions & { supernode: string; kind?: "private" | "public" },
+  options: JoinOptions & { supernode: string; kind?: "private" | "public"; list?: boolean },
 ): Promise<{ room: Room; invite: string }> {
-  if (options.kind === "public") throw notSupported();
-  const invite = formatInvite({ kind: "private", supernode: options.supernode, roomKey: createRoomKey() });
-  return { room: await joinRoom(invite, options), invite };
+  const { supernode, kind = "private", roomName = "", list } = options;
+  const invite: Invite = kind === "public" ? { kind, supernode, roomName } : { kind, supernode, roomKey: createRoomKey() };
+  const text = formatInvite(invite);
+  return { room: await Room.join(parseInvite(text), options, list), invite: text };
 }
 
 /** invite は、招待 URL の全体か、#vein=… の部分。 */
 export async function joinRoom(invite: string, options: JoinOptions): Promise<Room> {
-  const parsed = parseInvite(invite);
-  if (parsed.kind === "public") throw notSupported();
-  return Room.join(parsed.supernode, parsed.roomKey, options);
+  return Room.join(parseInvite(invite), options);
 }
 
 /** 接続せずに、招待の中身を調べる。 */
 export function describeInvite(invite: string): {
   kind: "private" | "public";
   supernode: string;
+  /** public room だけ。private room の名前は、入るまで分からない。 */
+  roomName: string | undefined;
   /** 見知らぬ相手に、自分の IP アドレスが見えるか。 */
   exposesIpToStrangers: boolean;
 } {
-  const { kind, supernode } = parseInvite(invite);
-  return { kind, supernode, exposesIpToStrangers: kind === "public" };
-}
-
-function notSupported(): VeinError {
-  return new VeinError("not-supported", "public room は、まだ使えない");
+  const parsed = parseInvite(invite);
+  const { kind, supernode } = parsed;
+  return { kind, supernode, roomName: parsed.kind === "public" ? parsed.roomName : undefined, exposesIpToStrangers: kind === "public" };
 }
 
 /** 受け取ったものに付ける、中身以外の情報。 */
@@ -233,6 +236,7 @@ interface Entry {
 }
 
 export class Room {
+  readonly kind: "private" | "public";
   readonly #types: Map<string, TypeDefinition>;
   readonly #entries = new Map<string, Entry>();
   readonly #blocked = new Set<string>();
@@ -256,13 +260,14 @@ export class Room {
   readonly #removedFiles = new Set<string>();
 
   /** アプリは createRoom か joinRoom を使う。 */
-  static async join(supernode: string, roomKey: Bytes, options: JoinOptions): Promise<Room> {
-    const room = new Room(options);
-    await room.#start(supernode, roomKey, options);
+  static async join(invite: Invite, options: JoinOptions, list = false): Promise<Room> {
+    const room = new Room(invite.kind, options);
+    await room.#start(invite, options, list);
     return room;
   }
 
-  private constructor({ types = {} }: JoinOptions) {
+  private constructor(kind: "private" | "public", { types = {} }: JoinOptions) {
+    this.kind = kind;
     for (const name of Object.keys(types)) {
       if (!isTypeName(name) || name.startsWith("vein.")) {
         throw new VeinError("invalid-data", `使えない種類名: ${name}`);
@@ -273,6 +278,11 @@ export class Room {
 
   get nodeId(): string {
     return this.#mesh.nodeId;
+  }
+
+  /** 誰にでも見える一覧に載っているか。 */
+  get listed(): boolean {
+    return this.#mesh.listed;
   }
 
   /** 自分以外の参加者。 */
@@ -295,14 +305,15 @@ export class Room {
     await this.#introduce();
   }
 
-  /** 画面に出すルーム名。まだなければ undefined。 */
+  /** 画面に出すルーム名。まだなければ undefined。public room では、作ったときの名前。 */
   get roomName(): string | undefined {
     return this.#roomName?.name;
   }
 
-  /** ルーム名を変える。参加者なら誰でも変えられる。全員に room-rename で伝わる。 */
+  /** private room の名前を変える。参加者なら誰でも変えられる。全員に room-rename で伝わる。 */
   async setRoomName(name: string): Promise<void> {
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    if (this.kind === "public") throw new VeinError("not-supported", "public room の名前は変えられない");
     const next = normalizeRoomName(name);
     if (next === this.roomName) return;
     this.#updateRoomName({ name: next, n: Math.min((this.#roomName?.n ?? 0) + 1, MAX_ROOM_NAME_COUNT) });
@@ -429,13 +440,14 @@ export class Room {
     return Promise.all(ids.map(async (nodeId) => ({ nodeId, path: await this.#mesh.path(nodeId) })));
   }
 
-  async #start(supernode: string, roomKey: Bytes, { profile, roomName, relayOnly, forward }: JoinOptions): Promise<void> {
+  async #start(invite: Invite, { profile, roomName, relayOnly, forward }: JoinOptions, list: boolean): Promise<void> {
     this.#myName = checkName(profile.name);
     // 誰かが setRoomName で付けた名前には、必ず負ける。
-    if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };
+    if (invite.kind === "public") this.#roomName = { name: invite.roomName, n: 0 };
+    else if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };
     if (!isTypeName(profile.app)) throw new VeinError("invalid-data", "アプリの名前が正しくない");
     const me = await createIdentity();
-    const keys = await openPrivateRoom(roomKey);
+    const keys = invite.kind === "public" ? { roomId: await publicRoomId(invite.roomName) } : await openPrivateRoom(invite.roomKey);
     const delivery = new Delivery({
       me,
       roomId: keys.roomId,
@@ -485,13 +497,15 @@ export class Room {
         type: "vein.profile",
         typeVersion: 1,
         format: Format.Json,
-        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, room: this.#roomName })),
+        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, ...(invite.kind === "private" && { room: this.#roomName }) })),
       });
     await this.#introduce();
     this.#mesh = await Mesh.join({
-      supernode,
+      supernode: invite.supernode,
       identity: me,
       room: keys,
+      publicName: invite.kind === "public" ? invite.roomName : undefined,
+      list,
       relayOnly: relayOnly ?? false,
       forward: forward ?? !isMobile(),
       onMode: (mode) => {
@@ -678,7 +692,7 @@ export class Room {
     const entry = this.#entries.get(nodeId);
     const profile = readProfile(content);
     if (!entry || !profile) return;
-    const roomName = readRoomName(content);
+    const roomName = this.kind === "private" ? readRoomName(content) : undefined;
     if (roomName && this.#updateRoomName(roomName)) {
       // 決めた人が去っても残るように、自分の紹介にも載せる。続けて変わっても、送るのは 1 回にする。
       clearTimeout(this.#roomNameTimer);

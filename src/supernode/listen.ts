@@ -9,7 +9,7 @@ import { WebSocketServer } from "ws";
 import { MAX_MESSAGE_SIZE } from "../protocol/messages.ts";
 import { clientIp, limitKey } from "./client-ip.ts";
 import type { PublicConfig } from "./config.ts";
-import { Hub } from "./hub.ts";
+import { Hub, PUBLIC_ROOM_LIMITS } from "./hub.ts";
 import type { HubLimits } from "./hub.ts";
 import { listenTurn } from "./turn.ts";
 import type { TurnListener, TurnServer } from "./turn.ts";
@@ -48,7 +48,7 @@ export async function listenLocal(options: LocalOptions): Promise<Supernode> {
     turn: turn.server,
     turnUrls: turnUrls(host, turn.port),
     servers: [`ws://localhost:${port}/`, `ws://${host}:${port}/`, ...(options.extraServers ?? [])],
-    limits: { perIp: null, ...options.limits },
+    limits: { perIp: null, publicRooms: PUBLIC_ROOM_LIMITS, ...options.limits },
   });
   return serve(server, hub, turn, `ws://${host}:${port}/`, (request) => clientIp(request, undefined));
 }
@@ -87,7 +87,7 @@ export async function listenPublic(
     turn: turn.server,
     turnUrls: turnUrls(config.turnName, turn.port),
     servers: [url],
-    limits: { nodes: config.nodes },
+    limits: { nodes: config.nodes, publicRooms: config.publicRooms ? { ...PUBLIC_ROOM_LIMITS, list: config.publicList } : null },
   });
   const supernode = serve(server, hub, turn, url, (request) => clientIp(request, proxies), onRequest);
 

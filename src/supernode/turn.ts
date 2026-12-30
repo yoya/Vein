@@ -73,7 +73,14 @@ export interface TurnCredentials {
   rate: number;
 }
 
+/** ほかより厳しい上限。public room に使う。 */
+export interface Rates {
+  nodeRate: number;
+  roomRate: number;
+}
+
 interface Grant {
+  rates: Rates;
   room: string;
   node: string;
   key: Buffer;
@@ -128,13 +135,13 @@ export class TurnServer {
   }
 
   /** ルームの参加者に、中継を使うための認証情報を発行する。 */
-  issue(room: string, node: string): TurnCredentials {
+  issue(room: string, node: string, rates: Rates = this.#limits): TurnCredentials {
     const expiresAt = this.#now() + CREDENTIAL_LIFETIME;
     const username = `${Math.floor(expiresAt / SECOND)}:${randomBytes(12).toString("base64url")}`;
     const password = createHmac("sha1", this.#secret).update(username).digest("base64");
     const key = createHash("md5").update(`${username}:${this.#realm}:${password}`).digest();
-    this.#grants.set(username, { room, node, key, expiresAt });
-    return { username, password, rate: this.#limits.nodeRate };
+    this.#grants.set(username, { rates, room, node, key, expiresAt });
+    return { username, password, rate: rates.nodeRate };
   }
 
   /** ルームを離れたノードの認証情報と割り当てを消す。 */
@@ -430,7 +437,8 @@ export class TurnServer {
   }
 
   #allowRelay(grant: Grant, size: number, now: number): boolean {
-    const { nodeRate, roomRate, totalRate } = this.#limits;
+    const { nodeRate, roomRate } = grant.rates;
+    const { totalRate } = this.#limits;
     return (
       this.#nodeBuckets.take(`${grant.room}/${grant.node}`, size, nodeRate, now) &&
       this.#roomBuckets.take(grant.room, size, roomRate, now) &&

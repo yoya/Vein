@@ -1,6 +1,7 @@
 // ノードとスーパーノードの間のメッセージ。設計は docs/DESIGN.md の 3.2。
 
 import { fromBase64Url, utf8 } from "./bytes.ts";
+import { isDisplayName } from "./room.ts";
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_MESSAGE_SIZE = 64 * 1024;
@@ -11,12 +12,21 @@ const HASH_SIZE = 32;
 const PUBLIC_KEY_SIZE = 65;
 const SIGNATURE_SIZE = 64;
 const MAX_MEMBERS = 1000;
+/** 一覧の長さ。最長の名前でも、1 通に収まる。 */
+export const MAX_LISTED_ROOMS = 200;
 
 /** バイト列は、すべて base64url の文字列で表す。 */
 export interface Member {
   nodeId: string;
   publicKey: string;
-  proof: string;
+  /** public room にはない。 */
+  proof?: string;
+}
+
+/** 一覧に載っている public room。 */
+export interface ListedRoom {
+  name: string;
+  members: number;
 }
 
 export interface TurnAccess {
@@ -42,15 +52,18 @@ export interface SignalContent {
   signature: string;
 }
 
-export type ErrorReason = "version" | "bad-request" | "denied" | "room-full" | "rate-limited" | "replaced";
+export type ErrorReason = "version" | "bad-request" | "denied" | "room-full" | "rate-limited" | "replaced" | "public-off";
 
 export type JoinMessage = {
   type: "join";
   version: number;
   roomId: string;
-  admission: string;
+  /** private room だけ。 */
+  admission?: string;
   publicKey: string;
-  proof: string;
+  proof?: string;
+  /** public room だけ。list は、一覧に載せるときのルーム名。最初に入った人の分だけが効く。 */
+  public?: { list?: string };
   /** ノードが接続したつもりの URL。別のスーパーノードへの使い回しを防ぐ。 */
   server: string;
   signature: string;
@@ -66,11 +79,15 @@ export type ClientMessage =
   /** 話したい。全員直接のルームでも送る。ピアリレーに切り替わったときの順番になる。 */
   | { type: "mic-request" }
   | { type: "mic-release" }
-  | { type: "leave" };
+  | { type: "leave" }
+  /** public room の一覧。参加する前でも聞ける。 */
+  | { type: "list" };
 
 export type ServerMessage =
   | { type: "hello"; version: number; challenge: string }
-  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment }
+  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment; listed?: boolean }
+  /** open は、public room を使えるか。 */
+  | { type: "list"; open: boolean; rooms: ListedRoom[] }
   | ({ type: "topology" } & Assignment)
   /** ピアリレーのルームで、話してよい人と、順番を待つ人。早い順。limit は、同時に話せる人数。 */
   | { type: "speakers"; speakers: string[]; waiting: string[]; limit: number }
@@ -109,9 +126,10 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case "join":
       return Number.isInteger(m.version) &&
         isBytes(m.roomId, ID_SIZE) &&
-        isBytes(m.admission, HASH_SIZE) &&
         isBytes(m.publicKey, PUBLIC_KEY_SIZE) &&
-        isBytes(m.proof, HASH_SIZE) &&
+        (m.public === undefined
+          ? isBytes(m.admission, HASH_SIZE) && isBytes(m.proof, HASH_SIZE)
+          : m.admission === undefined && m.proof === undefined && isPublic(m.public)) &&
         typeof m.server === "string" &&
         isBytes(m.signature, SIGNATURE_SIZE) &&
         (m.forward === undefined || typeof m.forward === "boolean")
@@ -124,6 +142,7 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case "mic-request":
     case "mic-release":
     case "leave":
+    case "list":
       return { type: m.type };
     default:
       return null;
@@ -141,7 +160,12 @@ export function parseServerMessage(text: string): ServerMessage | null {
         m.members.length <= MAX_MEMBERS &&
         m.members.every(isMember) &&
         isTurn(m.turn) &&
-        isAssignment(m.topology)
+        isAssignment(m.topology) &&
+        (m.listed === undefined || typeof m.listed === "boolean")
+        ? (m as ServerMessage)
+        : null;
+    case "list":
+      return typeof m.open === "boolean" && Array.isArray(m.rooms) && m.rooms.length <= MAX_LISTED_ROOMS && m.rooms.every(isListedRoom)
         ? (m as ServerMessage)
         : null;
     case "topology":
@@ -193,8 +217,19 @@ function isMember(value: unknown): boolean {
     m !== null &&
     isBytes(m.nodeId, ID_SIZE) &&
     isBytes(m.publicKey, PUBLIC_KEY_SIZE) &&
-    isBytes(m.proof, HASH_SIZE)
+    (m.proof === undefined || isBytes(m.proof, HASH_SIZE))
   );
+}
+
+function isPublic(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const { list } = value as Fields;
+  return list === undefined || (typeof list === "string" && isDisplayName(list));
+}
+
+function isListedRoom(value: unknown): boolean {
+  const r = value as Fields | null;
+  return typeof r === "object" && r !== null && typeof r.name === "string" && isDisplayName(r.name) && Number.isInteger(r.members);
 }
 
 function isAssignment(value: unknown): boolean {
