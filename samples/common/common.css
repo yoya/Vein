@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui; }
+* { box-sizing: border-box; }
+/* 16px 未満の入力欄は、iPhone で触ると画面が拡大される。 */
+button, input { font: inherit; }
+body { margin: 0 auto; max-width: 48rem; height: 100dvh; display: flex; flex-direction: column; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.5rem; border-bottom: 1px solid #8886; }
+header details { position: relative; }
+header ul { position: absolute; z-index: 1; margin: 0; padding: 0.5rem; list-style: none; min-width: 14rem; max-height: 60dvh; overflow: auto; background: Canvas; border: 1px solid #8886; }
+header li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; overflow-wrap: anywhere; }
+header li button { flex: none; }
+dialog { width: min(24rem, 92vw); border: 1px solid #8886; border-radius: 0.5rem; }
+dialog h1 { font-size: 1.2rem; margin: 0; }
+dialog input { width: 100%; margin-bottom: 0.5rem; }
+[role="alert"], [role="status"] { color: #c40; }

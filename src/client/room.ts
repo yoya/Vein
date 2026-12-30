@@ -64,8 +64,8 @@ export interface Incoming {
   from: Member;
   type: string;
   version: number;
-  /** JSON の値か、Uint8Array。 */
-  data: unknown;
+  /** JSON の値か、Uint8Array。その種類の check を通っている。形は type で見分ける。 */
+  data: any;
 }
 
 export interface IncomingFile {

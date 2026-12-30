@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Vein チャット</title>
+<link rel="stylesheet" href="../common/common.css">
+<style>
+  #log { flex: 1; overflow-y: auto; margin: 0; padding: 0.5rem; list-style: none; }
+  #log li { margin-bottom: 0.5rem; overflow-wrap: anywhere; }
+  #log .mine b { color: #28c; }
+  #log .note { color: #888; font-size: 0.9rem; }
+  #log time { color: #888; font-size: 0.8rem; }
+  #log p { margin: 0; white-space: pre-wrap; }
+  /* 高さを決めておくと、画像が現れても表示の位置がずれない。 */
+  #log img { display: block; height: 12rem; max-width: 100%; object-fit: contain; object-position: left; }
+  #compose { display: flex; gap: 0.5rem; padding: 0.5rem; border-top: 1px solid #8886; }
+  #compose input[name="text"] { flex: 1; min-width: 0; }
+</style>
+<header></header>
+<ol id="log" role="log"></ol>
+<form id="compose">
+  <button type="button" name="attach">画像</button>
+  <input type="file" name="image" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+  <input name="text" placeholder="メッセージ" aria-label="メッセージ" maxlength="2000" autocomplete="off" required>
+  <button>送る</button>
+</form>
+<script type="module" src="chat.ts"></script>
+</html>

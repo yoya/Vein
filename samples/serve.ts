@@ -1,0 +1,26 @@
+// チャットの画面とスーパーノードを、1 つのポートでまとめて公開する。Web サーバーは要らない。
+// 設定は、スーパーノードの公開用と同じ（docs/OPERATION.md）。
+//
+//   npm run serve [-- --config vein.json]
+
+import { parseArgs } from "node:util";
+import { startPublic } from "../src/supernode/main-public.ts";
+import { PAGE_HEADERS, bundleSamples } from "./bundle.ts";
+
+const TYPES: Record<string, string> = { js: "text/javascript", css: "text/css", html: "text/html" };
+
+const { values } = parseArgs({ options: { config: { type: "string", default: "vein.json" } } });
+const config = await startPublic(values.config, async ({ url }) => {
+  const files = await bundleSamples(url);
+  return (request, response) => {
+    const path = request.url!.split("?")[0]!.slice(1).replace(/\/$/, "/index.html");
+    const text = files.get(path);
+    if (path === "") response.writeHead(302, { location: "/samples/chat/" }).end();
+    else if (text === undefined || request.method !== "GET") response.writeHead(404).end();
+    else {
+      const type = `${TYPES[path.split(".").pop()!]}; charset=utf-8`;
+      response.writeHead(200, { ...PAGE_HEADERS, "content-type": type, "cache-control": "no-cache" }).end(text);
+    }
+  };
+});
+console.log(`チャット: ${config.url.replace("wss:", "https:")}samples/chat/`);
