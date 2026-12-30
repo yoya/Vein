@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Vein 音声リレーの試験</title>
+<style>body { font: 16px/1.6 system-ui; margin: 2em; } pre { white-space: pre-wrap; }</style>
+<h1>Vein 音声リレーの試験</h1>
+<p>話す人から聞く人まで、符号化した音声を署名付きの封筒のまま渡し、音が届くまでの時間を測ります。音は出ません。</p>
+<button id="start">始める</button>
+<pre id="log"></pre>
+<script type="module">
+import { RATE, VoiceNode, openWorkerNode } from "/node.js";
+
+/** 測る音の間隔（標本の数）。これより遅れると、前の音と区別できない。 */
+const PERIOD = RATE * 0.6;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const log = (text) => { document.querySelector("#log").textContent += text + "\n"; };
+const quantile = (values, q) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * q))];
+
+const worklets = `
+// 決まった時刻に短い音を出す。話す人の声の代わり。
+registerProcessor("pulse", class extends AudioWorkletProcessor {
+  process(_, [[out]]) {
+    for (let i = 0; i < out.length; i++) {
+      const at = (currentFrame + i) % ${PERIOD};
+      out[i] = at < 480 ? 0.8 * Math.sin((at / 48) * 2 * Math.PI) : 0.002 * (Math.random() - 0.5);
+    }
+    return true;
+  }
+});
+// 1 回分ずつ区切って渡す。
+registerProcessor("capture", class extends AudioWorkletProcessor {
+  constructor({ processorOptions: { size } }) {
+    super();
+    this.pcm = new Float32Array(size);
+    this.filled = 0;
+    this.port.onmessage = ({ data }) => (this.out = data.port);
+  }
+  process([[input]]) {
+    if (!input) return true;
+    for (const sample of input) {
+      this.pcm[this.filled++] = sample;
+      if (this.filled < this.pcm.length) continue;
+      this.out?.postMessage(this.pcm);
+      this.pcm = new Float32Array(this.pcm.length);
+      this.filled = 0;
+    }
+    return true;
+  }
+});
+// 揺らぎを吸収して鳴らす。最近届いた分の 98% が間に合うところまで、鳴らす時刻を遅らせる。
+registerProcessor("player", class extends AudioWorkletProcessor {
+  constructor({ processorOptions: { size } }) {
+    super();
+    this.size = size;
+    this.frames = new Map();
+    this.arrivals = [];
+    this.offset = undefined;
+    this.lowered = 0;
+    this.stats = { played: 0, late: 0 };
+    this.port.onmessage = ({ data }) => {
+      if (data.port) data.port.onmessage = (event) => this.receive(event.data);
+      else this.port.postMessage(this.stats);
+      this.stats = { played: 0, late: 0 };
+    };
+  }
+  receive({ seq, pcm }) {
+    this.arrivals.push(currentFrame - seq * this.size);
+    if (this.arrivals.length > (5 * ${RATE}) / this.size) this.arrivals.shift();
+    const sorted = [...this.arrivals].sort((a, b) => a - b);
+    const want = sorted[Math.floor((sorted.length - 1) * 0.98)] + 240;
+    if (this.offset === undefined || want > this.offset) this.offset = want;
+    // 減らすのは、2 秒に 1 度まで。
+    else if (want < this.offset - 240 && currentFrame > this.lowered + 2 * ${RATE}) {
+      this.offset = want;
+      this.lowered = currentFrame;
+    }
+    if (seq * this.size + this.offset < currentFrame) this.stats.late++;
+    else this.stats.played++;
+    this.frames.set(seq, pcm);
+  }
+  process(_, [[out]]) {
+    if (this.offset === undefined) return true;
+    for (let i = 0; i < out.length; i++) {
+      const at = currentFrame + i - this.offset;
+      out[i] = this.frames.get(Math.floor(at / this.size))?.[at % this.size] ?? 0;
+    }
+    for (const seq of this.frames.keys()) if ((seq + 1) * this.size + this.offset < currentFrame) this.frames.delete(seq);
+    return true;
+  }
+});
+// 音が聞こえた時刻を調べる。
+registerProcessor("ear", class extends AudioWorkletProcessor {
+  quietSince = 0;
+  process([[input]]) {
+    if (!input) return true;
+    for (let i = 0; i < input.length; i++) {
+      if (Math.abs(input[i]) < 0.3) continue;
+      if (currentFrame + i - this.quietSince > 4800) this.port.postMessage(currentFrame + i);
+      this.quietSince = currentFrame + i;
+    }
+    return true;
+  }
+});`;
+
+/** 2 つのノードを、WebRTC の rt で繋ぐ。片道の遅れ、揺らぎ、欠落を加える。 */
+async function connect(a, b, net, pcs) {
+  // WebKit は、マイクの許可がないと直接の経路を使えないことがある。Vein と同じく、中継も使えるようにする。
+  const [pa, pb] = await Promise.all([0, 1].map(async () =>
+    new RTCPeerConnection({ iceServers: [await (await fetch("/turn", { method: "POST" })).json()] })));
+  pcs.push(pa, pb);
+  // 候補は、相手が接続の説明を受け取った後に渡す。
+  const described = Promise.withResolvers();
+  for (const [from, to] of [[pa, pb], [pb, pa]]) {
+    from.onicecandidate = async ({ candidate }) => {
+      await described.promise;
+      if (candidate) await to.addIceCandidate(candidate);
+    };
+  }
+  const ends = [[pa, a], [pb, b]].map(([pc, node]) => {
+    const channel = pc.createDataChannel("rt", { negotiated: true, id: 3, ordered: false, maxRetransmits: 0 });
+    // Worker に渡すなら、作ってすぐでなければならない。
+    return node.link(channel, net);
+  });
+  await pa.setLocalDescription();
+  await pb.setRemoteDescription(pa.localDescription);
+  await pb.setLocalDescription();
+  await pa.setRemoteDescription(pb.localDescription);
+  described.resolve();
+  await Promise.all(ends);
+}
+
+/** hops 段、各段に width 人。話す人は talkers 人。 */
+let stage = "";
+async function measure({ frame, hops, width, talkers, seconds, worker, busy, ...net }) {
+  const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+  stage = "音を出す許可";
+  await context.resume();
+  stage = "AudioWorklet";
+  await context.audioWorklet.addModule(URL.createObjectURL(new Blob([worklets], { type: "text/javascript" })));
+  const size = (RATE * frame) / 1000;
+  const pcs = [];
+  const nodes = [];
+  const layer = (n) => Promise.all(Array.from({ length: n }, async () => {
+    const node = worker ? openWorkerNode() : new VoiceNode();
+    nodes.push({ node, ...(await node.init()) });
+    return nodes.find((n) => n.node === node);
+  }));
+  const layers = [await layer(talkers)];
+  for (let i = 1; i < hops; i++) layers.push(await layer(width));
+  const [listener] = await layer(1);
+  layers.push([listener]);
+  stage = "接続";
+  const peers = nodes.map(({ id, publicKey }) => ({ id, publicKey }));
+  await Promise.all(nodes.map(({ node }) => node.meet(peers)));
+  for (let i = 0; i < hops; i++) for (const a of layers[i]) for (const b of layers[i + 1]) await connect(a.node, b.node, net, pcs);
+
+  stage = "符号化と再生";
+  const heard = [];
+  const players = [];
+  const worklet = (name, options) => new AudioWorkletNode(context, name, { processorOptions: { size }, ...options });
+  /** 音の処理と、ノードを、ページを通さずに繋ぐ。 */
+  const portOf = (target) => {
+    const { port1, port2 } = new MessageChannel();
+    target.port.postMessage({ port: port1 }, [port1]);
+    return port2;
+  };
+  const pulse = worklet("pulse", { numberOfInputs: 0 });
+  for (const { node, id } of layers[0]) {
+    const player = worklet("player", { numberOfInputs: 0 });
+    const ear = worklet("ear", { numberOfOutputs: 0 });
+    player.connect(ear);
+    player.connect(new GainNode(context, { gain: 0 })).connect(context.destination);
+    ear.port.onmessage = ({ data }) => heard.push(data);
+    players.push(player);
+    await listener.node.listen(id, portOf(player), frame);
+    const capture = worklet("capture", { numberOfOutputs: 0 });
+    await node.talk(portOf(capture), frame);
+    pulse.connect(capture);
+  }
+  // 重い画面の代わりに、決まった時間だけページを塞ぐ。
+  const work = busy && setInterval(() => { for (const end = performance.now() + busy; performance.now() < end;); }, busy * 2);
+
+  await sleep(3000); // 鳴らす時刻が落ち着くまで待つ。
+  const stats = () => Promise.all(players.map((player) => new Promise((resolve) => {
+    player.port.onmessage = ({ data }) => resolve(data);
+    player.port.postMessage("stats");
+  })));
+  await stats();
+  await Promise.all(nodes.map(({ node }) => node.start()));
+  const from = context.currentTime * RATE;
+  await sleep(seconds * 1000);
+  await Promise.all(nodes.map(({ node }) => node.stop()));
+  const to = context.currentTime * RATE;
+  const played = (await stats()).reduce((sum, s) => ({ played: sum.played + s.played, late: sum.late + s.late }));
+  const outputLatency = context.outputLatency;
+  const report = [...(await pcs[0].getStats()).values()];
+  const pair = report.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
+  const path = report.find((s) => s.id === pair?.localCandidateId)?.candidateType;
+  await sleep(500); // 送ったものが届くのを待つ。
+  pulse.disconnect();
+  clearInterval(work);
+  const reports = await Promise.all(nodes.map(({ node }) => node.report()));
+  const { arrived } = await listener.node.report();
+  await Promise.all(nodes.map(({ node }) => node.close()));
+  for (const pc of pcs) pc.close();
+  if (worker) for (const { node } of nodes) node.terminate();
+  await context.close();
+  const failures = reports.flatMap((r) => r.failures);
+  if (failures.length > 0) throw new Error(failures[0]);
+  const captured = reports.flatMap((r) => [...r.captured]);
+  const travel = captured.filter(([key]) => arrived.has(key)).map(([key, at]) => arrived.get(key) - at);
+  const sizes = reports.flatMap((r) => [...r.sent.values()]);
+  const parts = {};
+  for (const r of reports) for (const part in r.parts) (parts[part] ??= []).push(...r.parts[part]);
+  const detail = Object.entries(parts).map(([k, v]) => `${k} ${[0.5, 0.95, 1].map((q) => Math.round(quantile(v, q) * 10) / 10)}`).join(" / ");
+  // 測っている間に鳴らし始めた音だけを数える。
+  const start = (at) => Math.floor(at / PERIOD) * PERIOD;
+  const pulses = (Math.ceil(to / PERIOD) - Math.ceil(from / PERIOD)) * talkers;
+  const delays = heard.filter((at) => start(at) >= from && start(at) < to).map((at) => (at - start(at)) / 48);
+  const round = (n) => Math.round(n * 10) / 10;
+  return {
+    pulses,
+    heard: delays.length,
+    within300: round((100 * delays.filter((d) => d <= 300).length) / pulses),
+    delay: [0.5, 0.95, 1].map((q) => Math.round(quantile(delays, q))),
+    travel: [0.5, 0.95, 1].map((q) => round(quantile(travel, q))),
+    lost: round(100 * (1 - travel.length / captured.length)),
+    late: round((100 * played.late) / (played.played + played.late)),
+    envelope: Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length),
+    path,
+    checks: Math.round(reports.reduce((sum, r) => sum + r.checks, 0) / seconds),
+    detail,
+    output: round((outputLatency || 0) * 1000),
+  };
+}
+
+const cases = await (await fetch("/cases")).json();
+if (!new URLSearchParams(location.search).has("auto")) await new Promise((resolve) => (document.querySelector("#start").onclick = resolve));
+document.querySelector("#start").disabled = true;
+for (const options of cases) {
+  let result;
+  try {
+    const late = sleep(options.seconds * 1000 + 10000).then(() => { throw new Error(`終わらない: ${stage}`); });
+    result = await Promise.race([measure(options), late]);
+  } catch (error) {
+    result = { error: `${error}` };
+  }
+  log(JSON.stringify({ ...options, ...result }));
+  await fetch("/result", { method: "POST", body: JSON.stringify({ options, result }) });
+}
+await fetch("/done", { method: "POST" });
+log("終わり");
+</script>
+</html>

@@ -17,7 +17,8 @@
     "samples": "node --disable-warning=ExperimentalWarning --experimental-strip-types samples/server.ts",
     "build:samples": "node --disable-warning=ExperimentalWarning --experimental-strip-types samples/build.ts",
     "try:room": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/room/server.ts",
-    "try:relay": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/relay/server.ts"
+    "try:relay": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/relay/server.ts",
+    "try:voice": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/voice/run.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
