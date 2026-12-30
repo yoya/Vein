@@ -1,13 +1,13 @@
-/* サンプル共通の見た目。色を変えるときは、ここの変数だけを直す。 */
+/* サンプル共通の見た目。色を変えるときは、ここの変数だけを直す。色相は 153（緑寄りのエメラルド）でそろえる。 */
 :root {
   color-scheme: light dark;
   font: 16px/1.5 system-ui;
-  --accent: light-dark(#0b7285, #3bc9db);
-  --on-accent: light-dark(#fff, #06262b);
-  --back: light-dark(#eef4f5, #10181a);
-  --card: light-dark(#fff, #1d292c);
-  --line: light-dark(#cbdadd, #35474b);
-  --quiet: light-dark(#5b6f73, #93a8ac);
+  --accent: light-dark(#0a7847, #3dd18f);
+  --on-accent: light-dark(#fff, #062316);
+  --back: light-dark(#eff6f3, #101815);
+  --card: light-dark(#fff, #1e2a24);
+  --line: light-dark(#cbdcd5, #33473e);
+  --quiet: light-dark(#5a7267, #92aa9f);
   --warn: light-dark(#c92a2a, #ff8787);
 }
 * { box-sizing: border-box; }
