@@ -900,7 +900,8 @@ const tests = {
   },
 
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
-    await enter(await openChat("Alice"));
+    const known = await openChat("Alice");
+    await enter(known);
     // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
     const a = await openFrame(`/samples/chat/?supernode=${encodeURIComponent(config.main)}`);
     const answer = (value) => {
@@ -918,8 +919,7 @@ const tests = {
     await until("読み込み直しても残る", () => a.text("#room") === "作戦会議");
     check(!a.find("dialog"), "読み込み直したら、また聞いた");
     const { hash } = a.page.location;
-    a.frame.remove();
-    document.querySelectorAll("iframe").forEach((frame) => frame.remove());
+    for (const c of [known, a]) c.frame.remove();
     // 全員が抜けたルームに、招待で最初に入る。
     sessionStorage.removeItem(`room@${hash}`);
     const back = await openFrame(`/samples/chat/${hash}`);
