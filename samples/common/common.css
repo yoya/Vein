@@ -33,8 +33,9 @@ header ul:empty { display: none; }
 header li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; overflow-wrap: anywhere; }
 header li + li { margin-top: 0.5rem; }
 header li button { flex: none; }
-#me { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#me::after { content: " ✎"; color: var(--quiet); }
+#me, #room { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#room { font-weight: 600; }
+#me::after, #room::after { content: " ✎"; color: var(--quiet); }
 
 dialog { width: min(24rem, 92vw); padding: 1.5rem; border: 0; border-radius: 1.25rem; background: var(--card); color: inherit; box-shadow: 0 1rem 3rem #0005; }
 dialog h1 { font-size: 1.2rem; margin: 0; }

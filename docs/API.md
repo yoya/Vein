@@ -266,6 +266,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `profile.app` | アプリの名前。例 `org.example.chat` |
 | `types` | 独自の種類。`{ 種類名: { version, check } }`。`check(data, version)` が `true` を返したものだけを送り、受け取る。`version` は、受け取るときは送った側の版 |
 | `forward` | 11 人以上のルームで、ほかの人の分を次へ渡す役を引き受けるか。省くと、スマートフォンとタブレットでは断り、ほかでは引き受ける |
+| `roomName` | 画面に出すルーム名。64 文字まで。すでに名前のあるルームでは使われない。全員が抜けると名前も消えるので、前の名前を覚えておいて渡すとよい |
 | `relayOnly` | `true` なら、直接の経路を使わずスーパーノードに中継させる。試験用 |
 
 種類名とアプリの名前は、英数字で始まり、英数字と `.`、`_`、`-` からなる 64 文字までです。`vein.` で始まる種類名は使えません。
@@ -282,6 +283,8 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
+| `roomName` | 画面に出すルーム名。まだなければ `undefined` |
+| `setRoomName(name)` | ルーム名を変える。参加者なら誰でも変えられ、`room-rename` で全員に伝わる。消すことはできない |
 | `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
 | `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
@@ -302,6 +305,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `member-join` | 参加者 | 誰かが入り、名前が分かった。先にいた人についても起きる。しばらく待っても名前が分からなければ、`name` は空 |
 | `member-leave` | 参加者 | 誰かが去った。通信が切れたままの人は、約 1 分後 |
 | `member-rename` | `{ member, oldName }` | 誰かが名前を変えた。`member.name` は、もう新しい名前になっている |
+| `room-rename` | `{ name }` | ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる |
 | `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
 | `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |
 | `file` | `{ from, name, mime, size, isImage, preview, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
@@ -333,6 +337,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `rate-limited` | 短い間に繰り返しすぎた |
 | `denied`、`bad-request` | スーパーノードに断られた |
 | `replaced` | 同じノードが別の接続で入り直した |
+| `invalid-room-name` | ルーム名が長すぎるか、使えない文字がある |
 | `invalid-data` | 種類が `types` にない、`check` を通らない、名前に使えない文字がある、空のファイルなど |
 | `too-large` | 1 通かファイルが大きすぎる |
 | `not-member` | `to` の相手がルームにいない |

@@ -18,7 +18,7 @@ import {
 import type { Manifest } from "../protocol/file.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
-import { createRoomKey, isDisplayName, normalizeName, openPrivateRoom } from "../protocol/room.ts";
+import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPrivateRoom } from "../protocol/room.ts";
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
@@ -32,6 +32,10 @@ const TICK = 500;
 const PROFILE_WAIT = 5000;
 const MAX_PROFILE_WAIT = 20_000;
 const MAX_WAITING = 1000;
+/** ほかの人が決めたルーム名を、自分の紹介にも載せるまでの時間。全員が一斉に送らないよう、ばらつかせる。 */
+const ROOM_NAME_DELAY = 1000;
+/** ルーム名を変えた回数の上限。 */
+const MAX_ROOM_NAME_COUNT = 1_000_000_000;
 const MAX_TEXT_BYTES = 8 * 1024;
 const MAX_LISTED_TYPES = 64;
 const FILE_TYPE = "vein.file";
@@ -57,8 +61,16 @@ export interface TypeDefinition {
   check(data: unknown, version: number): boolean;
 }
 
+/** 画面に出すルーム名と、変えた回数。回数の多いほうが新しい。 */
+interface RoomName {
+  name: string;
+  n: number;
+}
+
 export interface JoinOptions {
   profile: Profile;
+  /** 画面に出すルーム名。64 文字まで。すでに名前のあるルームでは、使われない。 */
+  roomName?: string;
   /** アプリが独自に使う種類。名前は、自分が持つドメイン名を逆順にしたもので始める。 */
   types?: Record<string, TypeDefinition>;
   /**
@@ -120,6 +132,8 @@ export interface RoomEvents {
   "member-leave": Member;
   /** 誰かが名前を変えた。member は、もう新しい名前になっている。 */
   "member-rename": { member: Member; oldName: string };
+  /** ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる。 */
+  "room-rename": { name: string };
   /** send で送られたもの。direct は、自分だけに宛てられたもの。 */
   message: Incoming & { direct: boolean };
   /** publish で送られた、最新の値。 */
@@ -223,8 +237,11 @@ export class Room {
   #ticker: ReturnType<typeof setInterval> | undefined;
   #left = false;
   #voice!: Voice;
-  /** 名前を付けて、紹介を作り直す。 */
-  #introduce!: (name: string) => Promise<void>;
+  #myName = "";
+  #roomName: RoomName | undefined;
+  #roomNameTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 今の自分の名前とルーム名で、紹介を作り直す。 */
+  #introduce!: () => Promise<void>;
   /** アプリに渡した音声。 */
   #heard = new Map<string, MediaStream>();
 
@@ -264,7 +281,22 @@ export class Room {
   /** 自分の名前を変える。ほかの人には member-rename で伝わる。 */
   async setName(name: string): Promise<void> {
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
-    await this.#introduce(checkName(name));
+    this.#myName = checkName(name);
+    await this.#introduce();
+  }
+
+  /** 画面に出すルーム名。まだなければ undefined。 */
+  get roomName(): string | undefined {
+    return this.#roomName?.name;
+  }
+
+  /** ルーム名を変える。参加者なら誰でも変えられる。全員に room-rename で伝わる。 */
+  async setRoomName(name: string): Promise<void> {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    const next = normalizeRoomName(name);
+    if (next === this.roomName) return;
+    this.#updateRoomName({ name: next, n: Math.min((this.#roomName?.n ?? 0) + 1, MAX_ROOM_NAME_COUNT) });
+    await this.#introduce();
   }
 
   /** 確実に、順番どおりに届ける。to を付けると 1 人だけに送り、相手が受け取るまで待つ。 */
@@ -367,8 +399,10 @@ export class Room {
     return Promise.all(ids.map(async (nodeId) => ({ nodeId, path: await this.#mesh.path(nodeId) })));
   }
 
-  async #start(supernode: string, roomKey: Bytes, { profile, relayOnly, forward }: JoinOptions): Promise<void> {
-    const name = checkName(profile.name);
+  async #start(supernode: string, roomKey: Bytes, { profile, roomName, relayOnly, forward }: JoinOptions): Promise<void> {
+    this.#myName = checkName(profile.name);
+    // 誰かが setRoomName で付けた名前には、必ず負ける。
+    if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };
     if (!isTypeName(profile.app)) throw new VeinError("invalid-data", "アプリの名前が正しくない");
     const me = await createIdentity();
     const keys = await openPrivateRoom(roomKey);
@@ -413,14 +447,14 @@ export class Room {
       openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
     });
     const types = [FILE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
-    this.#introduce = (name) =>
+    this.#introduce = () =>
       delivery.setProfile({
         type: "vein.profile",
         typeVersion: 1,
         format: Format.Json,
-        body: utf8(JSON.stringify({ name, app: profile.app, types })),
+        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, room: this.#roomName })),
       });
-    await this.#introduce(name);
+    await this.#introduce();
     this.#mesh = await Mesh.join({
       supernode,
       identity: me,
@@ -491,6 +525,7 @@ export class Room {
   #stop(): void {
     this.#left = true;
     clearInterval(this.#ticker);
+    clearTimeout(this.#roomNameTimer);
     this.#files.stop();
     this.#voice.stop();
     this.#heard.clear();
@@ -584,10 +619,25 @@ export class Room {
     const entry = this.#entries.get(nodeId);
     const profile = readProfile(content);
     if (!entry || !profile) return;
+    const roomName = readRoomName(content);
+    if (roomName && this.#updateRoomName(roomName)) {
+      // 決めた人が去っても残るように、自分の紹介にも載せる。続けて変わっても、送るのは 1 回にする。
+      clearTimeout(this.#roomNameTimer);
+      this.#roomNameTimer = setTimeout(() => void this.#introduce(), ROOM_NAME_DELAY * (1 + Math.random() * 2));
+    }
     const oldName = entry.member.name;
     Object.assign(entry.member, profile);
     if (!entry.announced) this.#announce(nodeId);
     else if (profile.name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
+  }
+
+  /** 今より新しければ、置き換えて true。同時に変えられても、全員が同じほうを選ぶ。 */
+  #updateRoomName(next: RoomName): boolean {
+    const now = this.#roomName;
+    if (now && (next.n < now.n || (next.n === now.n && next.name <= now.name))) return false;
+    this.#roomName = next;
+    if (next.name !== now?.name) this.#emit("room-rename", { name: next.name });
+    return true;
   }
 
   #waitForProfile(nodeId: string, end: number): void {
@@ -684,6 +734,14 @@ function readProfile(content: Content): Omit<Member, "nodeId"> | undefined {
   if (!Array.isArray(types) || types.length > MAX_LISTED_TYPES) return undefined;
   if (!types.every((t) => typeof t === "string" && isTypeName(t))) return undefined;
   return { name, app, types };
+}
+
+/** 紹介に載っているルーム名。前の版の相手にはない。 */
+function readRoomName(content: Content): RoomName | undefined {
+  const { name, n } = (decode(content) as { room?: Partial<RoomName> | null }).room ?? {};
+  if (typeof name !== "string" || !isDisplayName(name)) return undefined;
+  if (!Number.isInteger(n) || n! < 0 || n! > MAX_ROOM_NAME_COUNT) return undefined;
+  return { name, n: n! };
 }
 
 /** 正しい JSON でなければ undefined。 */

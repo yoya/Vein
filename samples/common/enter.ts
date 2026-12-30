@@ -14,6 +14,7 @@ const REASONS: Partial<Record<VeinError["code"], string>> = {
   unreachable: "スーパーノードに繋がりません",
   "room-full": "ルームが満員です",
   "rate-limited": "混み合っています。少し待ってください",
+  "invalid-room-name": "使えない文字が含まれているか、長すぎます",
   "invalid-data": "使えない文字が含まれているか、長すぎます",
   "too-large": "大きすぎます（20 MB まで）",
   "file-lost": "持っている人がいなくなりました",
@@ -75,7 +76,9 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       const options = { profile: { name: name.value, app }, types };
       let room: Room;
       let invite = location.hash;
-      if (invite) room = await joinRoom(invite, options);
+      // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
+      const roomName = sessionStorage.getItem(`room@${invite}`) ?? undefined;
+      if (invite) room = await joinRoom(invite, { ...options, roomName });
       else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options }));
       const remember = (used: string) => {
         for (const storage of [sessionStorage, localStorage]) storage.setItem("name", used);
@@ -94,13 +97,13 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   }
 }
 
-/** 名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
-function askNewName(current: string, change: (name: string) => Promise<void>): void {
+/** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
+function askNewName(label: string, current: string, change: (name: string) => Promise<void>): void {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
-      <label>新しい名前 <input required maxlength="64" autocomplete="nickname"></label>
-      <button class="main">変える</button>
+      <label>${label} <input required maxlength="64" autocomplete="off"></label>
+      <button class="main">決める</button>
       <p role="alert"></p>
     </form>`;
   const input = dialog.querySelector("input")!;
@@ -136,7 +139,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     }
   });
   const me = button(name, () =>
-    askNewName(name, async (next) => {
+    askNewName("自分の名前", name, async (next) => {
       await room.setName(next);
       remember(next);
       me.textContent = name = next;
@@ -144,6 +147,15 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   );
   me.id = "me";
   me.title = "名前を変える";
+  const roomName = button("", () => askNewName("ルーム名（全員に見えます）", room.roomName ?? "", (next) => room.setRoomName(next)));
+  Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
+  const app = document.title;
+  const showRoomName = () => {
+    roomName.textContent = room.roomName ?? "ルーム名を付ける";
+    if (!room.roomName) return;
+    document.title = `${room.roomName} - ${app}`;
+    sessionStorage.setItem(`room@${location.hash}`, room.roomName);
+  };
   // 別のアプリからも、同じルームに入れる。
   const others = document.createElement("nav");
   for (const [label, folder] of [["チャット", "chat"], ["声", "voice"], ["白板", "board"]] as const) {
@@ -151,7 +163,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     const href = `../${folder}/${location.hash}`;
     others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
   }
-  document.querySelector("header")!.replaceChildren(copy, me, people, others, status);
+  document.querySelector("header")!.replaceChildren(roomName, copy, me, people, others, status);
 
   const blocked = new Set<string>();
   const row = ({ nodeId, name }: Member) => {
@@ -173,14 +185,16 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   room.on("member-join", show);
   room.on("member-leave", show);
   room.on("member-rename", show);
+  room.on("room-rename", showRoomName);
   room.on("reconnecting", () => (status.textContent = "再接続中…"));
   room.on("reconnected", () => (status.textContent = ""));
   room.on("security-error", ({ detail }) => (status.textContent = `警告: ${detail}`));
   room.on("closed", ({ reason }) => {
     show();
-    me.disabled = true;
+    me.disabled = roomName.disabled = true;
     status.textContent = explain(reason);
     status.append(" ", button("入り直す", () => location.reload()));
   });
   show();
+  showRoomName();
 }

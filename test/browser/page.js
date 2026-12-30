@@ -152,7 +152,7 @@ async function openRooms(names, types = TYPES, { supernode = config.main, ...mor
     }
     const room = rooms.at(-1);
     room.log = [];
-    for (const e of ["member-join", "member-leave", "message", "value", "unknown", "gap", "security-error"]) {
+    for (const e of ["member-join", "member-leave", "message", "value", "unknown", "gap", "security-error", "room-rename", "file", "file-remove"]) {
       room.on(e, (value) => room.log.push({ e, value }));
     }
     room.got = (e) => room.log.filter((l) => l.e === e).map((l) => l.value);
@@ -675,7 +675,7 @@ const tests = {
     let copied;
     // 試験を動かす人のクリップボードは書き換えない。
     Object.defineProperty(a.page.navigator.clipboard, "writeText", { value: async (text) => (copied = text) });
-    a.find("header button").click();
+    [...a.page.document.querySelectorAll("header button")].find((b) => b.textContent.includes("招待")).click();
     await until("招待 URL をコピーする", () => copied);
     check(!copied.includes("Alice"), "招待 URL に自分の名前が入った");
     const b = await openChat("Bob", new URL(copied).hash);
@@ -743,12 +743,22 @@ const tests = {
     a.find("summary").click();
     check(a.text("header ul").includes("Robert"), "一覧の名前が古い");
     a.find("summary").click();
+    // ルーム名を付ける。
+    check(a.text("#room") === "ルーム名を付ける", "付ける前から名前がある");
+    a.find("#room").click();
+    a.find("dialog input").value = "\u202e";
+    a.find("dialog form").requestSubmit();
+    await until("使えないルーム名を断る", () => a.text("dialog [role=alert]").includes("使えない文字"));
+    a.find("dialog input").value = "<b>作戦会議</b>";
+    a.find("dialog form").requestSubmit();
+    await until("ルーム名が全員に出る", () => [a, b].every((c) => c.text("#room") === "<b>作戦会議</b>" && c.page.document.title.startsWith("<b>作戦会議</b> - ") && c.text("#log").includes("ルーム名は「<b>作戦会議</b>」です")));
     say(b, "改名した");
     await until("新しい名前で届く", () => /Robert[^]*改名した/.test(a.text("#log")));
     // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
     const again = await openFrame(`/samples/chat/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
     await until("聞かれずに入る", () => again.text("#me") === "Robert" && a.text("summary") === "自分と 2 人");
+    await until("後から入っても、ルーム名が分かる", () => again.text("#room") === "<b>作戦会議</b>");
     again.frame.remove();
     // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
     localStorage.removeItem(`name@${new URL(config.main).host}`);
@@ -760,6 +770,19 @@ const tests = {
     first.frame.remove();
     check(a.find("header").scrollWidth <= 400 && a.find("#compose").scrollWidth <= 400, "横にはみ出した");
     for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
+    const a = await openChat("Alice");
+    await enter(a);
+    a.find("#room").click();
+    a.find("dialog input").value = "作戦会議";
+    a.find("dialog form").requestSubmit();
+    await until("ルーム名が付く", () => a.text("#room") === "作戦会議");
+    a.page.location.reload();
+    await new Promise((resolve) => (a.frame.onload = resolve));
+    await until("読み込み直しても残る", () => a.text("#room") === "作戦会議");
+    a.frame.remove();
   },
 
   async "サンプルのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
@@ -999,6 +1022,29 @@ const tests = {
     a.leave();
     await until("退出が伝わる", () => b.got("member-leave").length === 1);
     check(b.got("member-leave")[0].name === "Alice", "退出した人が違う");
+  },
+
+  async "API：ルーム名が全員でそろい、決めた人が去っても、後から入った人に伝わる"() {
+    const { rooms: [a, b, c], invite } = await openRooms(["Alice", "Bob", "Carol"]);
+    check(a.roomName === undefined, "付ける前から名前がある");
+    check((await codeOf(a.setRoomName("a\nb"))) === "invalid-room-name", "使えない名前を断らない");
+    await a.setRoomName(" 会議 ");
+    await until("伝わる", () => [a, b, c].every((r) => r.roomName === "会議"));
+    check([a, b, c].every((r) => r.got("room-rename").map((e) => e.name).join() === "会議"), "知らせる回数が違う");
+    await Promise.all([a.setRoomName("赤"), b.setRoomName("青"), c.setName("Caroline")]);
+    await until("同時に変えても、同じ名前にそろう", () => a.roomName !== "会議" && [b, c].every((r) => r.roomName === a.roomName));
+    await until("自分の名前も失われない", () => a.members.some((m) => m.name === "Caroline"));
+    const { roomName } = a;
+    await sleep(3500); // ほかの人の紹介にも載るまで。
+    a.leave();
+    b.leave();
+    await until("去る", () => c.members.length === 0);
+    const options = { profile: { name: "Dave", app: "org.example.test" }, roomName: "古い名前" };
+    const d = await joinRoom(invite, options);
+    all.push(d);
+    await until("後から入っても、決めた名前になる", () => d.roomName === roomName);
+    await sleep(3500);
+    check(c.roomName === roomName, "後から来た人の古い名前に負けた");
   },
 
   async "API：知らない種類は知らせるだけ、誤りは理由の分かる例外になる"() {
