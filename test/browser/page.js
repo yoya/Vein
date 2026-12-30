@@ -192,10 +192,13 @@ async function openChat(name, hash = "", page = `/samples/chat/?supernode=${enco
   await until("名前の欄が出る", () => chat.find("dialog[open]"));
   return chat;
 }
-const enter = async (chat) => {
-  chat.find("dialog button").click();
-  await until("入る", () => !chat.find("dialog"));
-};
+/** 聞かれたことに答えて入る。空の欄は、ルーム名だけのはず。 */
+const enter = (chat, roomName = "試験") => until("入る", () => {
+  if (!chat.find("dialog")) return chat.find("#me");
+  const input = chat.find("dialog input:enabled");
+  if (input && !input.value) input.value = roomName;
+  chat.find("dialog button:enabled")?.click();
+});
 
 /** 1 つを使い回す。多く作ると、重くなる。 */
 let context;
@@ -744,7 +747,7 @@ const tests = {
     check(a.text("header ul").includes("Robert"), "一覧の名前が古い");
     a.find("summary").click();
     // ルーム名を付ける。
-    check(a.text("#room") === "ルーム名を付ける", "付ける前から名前がある");
+    check(a.text("#room") === "試験", "作るときのルーム名と違う");
     a.find("#room").click();
     a.find("dialog input").value = "\u202e";
     a.find("dialog form").requestSubmit();
@@ -836,6 +839,7 @@ const tests = {
     a.find("dialog [type=checkbox]").checked = true;
     a.find("dialog form").requestSubmit();
     await until("公開ルームに入る前に確かめる", () => inner(a)?.querySelector("dialog[open]")?.textContent.includes("見知らぬ人"));
+    check(inner(a).querySelector("dialog label").hidden, "公開ルームに入るときに、名前をまた聞いた");
     inner(a).querySelector("dialog button").click();
     await until("参加中が 2 つになる", () => lists(a)[0].children.length === 2 && pick(a, 0, name) && !inner(a).querySelector("dialog"));
     check(!pick(a, 1, name), "参加中のものが、下にも出た");
@@ -857,6 +861,10 @@ const tests = {
     check(!kick(b) && inner(b).querySelector("header li").textContent.startsWith("★"), "作成者でない人にも出たか、作成者が分からない");
     lists(a)[0].querySelector("button").click();
     check(!inner(a), "最初のルームに戻らない");
+    a.find("#me").click();
+    a.find("dialog input").value = "Anna";
+    a.find("dialog form").requestSubmit();
+    await until("ほかのルームの名前も変わる", () => inner(b).querySelector("header li").textContent.includes("Anna"));
 
     // a が別のスーパーノードの private room にも入ると、そこの人に、公開ルームが伝わる。
     const { room, invite } = await createRoom({ supernode: config.mixed, profile: { name: "Host", app: "org.example.t" }, types: { "org.example.rooms": { version: 1, check: Array.isArray } } });
@@ -892,16 +900,34 @@ const tests = {
   },
 
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
-    const a = await openChat("Alice");
-    await enter(a);
-    a.find("#room").click();
-    a.find("dialog input").value = "作戦会議";
-    a.find("dialog form").requestSubmit();
-    await until("ルーム名が付く", () => a.text("#room") === "作戦会議");
+    await enter(await openChat("Alice"));
+    // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
+    const a = await openFrame(`/samples/chat/?supernode=${encodeURIComponent(config.main)}`);
+    const answer = (value) => {
+      a.find("dialog input").value = value;
+      a.find("dialog form").requestSubmit();
+    };
+    await until("ルーム名を聞く", () => a.find("dialog[open]"));
+    check(a.text("dialog label").trim() === "ルーム名", "名前をまた聞いた");
+    answer("\u202e");
+    await until("使えないルーム名を断る", () => a.text("dialog [role=alert]").includes("使えない文字"));
+    answer("作戦会議");
+    await until("ルーム名が付く", () => a.text("#room") === "作戦会議" && a.text("#me") === "Alice" && !a.find("dialog"));
     a.page.location.reload();
     await new Promise((resolve) => (a.frame.onload = resolve));
     await until("読み込み直しても残る", () => a.text("#room") === "作戦会議");
+    check(!a.find("dialog"), "読み込み直したら、また聞いた");
+    const { hash } = a.page.location;
     a.frame.remove();
+    document.querySelectorAll("iframe").forEach((frame) => frame.remove());
+    // 全員が抜けたルームに、招待で最初に入る。
+    sessionStorage.removeItem(`room@${hash}`);
+    const back = await openFrame(`/samples/chat/${hash}`);
+    await until("名前は聞かず、ルーム名を聞く", () => back.text("#me") === "Alice" && back.text("dialog label").startsWith("ルーム名"));
+    back.find("dialog input").value = "二回目";
+    back.find("dialog form").requestSubmit();
+    await until("付く", () => back.text("#room") === "二回目" && !back.find("dialog"));
+    back.frame.remove();
   },
 
   async "サンプルのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {

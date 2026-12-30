@@ -317,6 +317,11 @@ export class Room {
     return [...this.#entries.values()].filter((e) => e.announced).map((e) => e.member);
   }
 
+  /** 入ったとき、ほかに誰もいなかったか。ルームを作ったときと、全員が抜けたルームに招待で入ったとき。 */
+  get isFirst(): boolean {
+    return this.#mesh.isFirst;
+  }
+
   /** 戻り値を呼ぶと、受け取るのをやめる。 */
   on<K extends keyof RoomEvents>(event: K, handler: (value: RoomEvents[K]) => void): () => void {
     const handlers = this.#handlers.get(event) ?? new Set();

@@ -5,7 +5,7 @@ import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Room, RoomList } from "../../src/client/index.ts";
 import { button } from "./enter.ts";
 
-const FRAME = "vein-room";
+export const FRAME = "vein-room";
 const REFRESH = 20_000;
 /** 参加者に、自分の知っている公開ルームを知らせる種類。まだ試しなので、Vein の標準の種類にはしていない。 */
 const KNOWN = "org.example.rooms";

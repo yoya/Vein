@@ -286,6 +286,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
 | `kind`、`listed` | `"private"` か `"public"`。公開ルームの一覧に載っているか |
+| `isFirst` | 入ったとき、ほかに誰もいなかったか。ルームを作ったときと、全員が抜けたルームに入ったときに `true` |
 | `roomName` | 画面に出すルーム名。まだなければ `undefined` |
 | `setRoomName(name)` | ルーム名を変える。参加者なら誰でも変えられ、`room-rename` で全員に伝わる。消すことはできない。公開ルームでは変えられない |
 | `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける。終わると、`removeFile` に使う ID を返す |

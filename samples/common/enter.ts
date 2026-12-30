@@ -3,7 +3,7 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
-import { roomTypes, showRoom } from "./rooms.ts";
+import { FRAME, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
@@ -40,81 +40,113 @@ export function button(label: string, onclick: () => void): HTMLButtonElement {
   return Object.assign(document.createElement("button"), { type: "button", textContent: label, onclick });
 }
 
-/** ルームに入れるまで待つ。名前は、初めて使うスーパーノードでだけ聞く。app はアプリの名前、types は独自の種類。 */
+/**
+ * ルームに入れるまで待つ。app はアプリの名前、types は独自の種類。
+ * 自分の名前は、初めて繋ぐスーパーノードでだけ聞く。ルーム名は、ルームを作るときに聞く。
+ */
 export async function enterRoom(app: string, types: JoinOptions["types"] = {}): Promise<Room> {
   // 開いたままのページで別の招待を開くと、# の後ろだけが変わり、自動では読み込み直されない。
   addEventListener("hashchange", () => location.reload());
 
+  // 左の欄で「公開ルームを作る」を選んだとき。
+  const wanted = new URLSearchParams(location.hash.slice(1));
+  let server = SUPERNODE;
+  let publicName = wanted.get("public") ?? undefined;
+  try {
+    if (publicName !== undefined) server = new URL(wanted.get("server") ?? SUPERNODE).href;
+    else if (location.hash) ({ supernode: server, roomName: publicName } = describeInvite(location.hash));
+  } catch {
+    // 入ろうとしたときに、同じ理由で失敗し、画面に出る。
+  }
+  const { host } = new URL(server);
+  const known = localStorage.getItem(`name@${host}`);
+  // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
+  let name = params.get("name") || sessionStorage.getItem("name") || known || localStorage.getItem("name") || "";
+  const remember = (used: string) => {
+    for (const storage of [sessionStorage, localStorage]) storage.setItem("name", used);
+    localStorage.setItem(`name@${host}`, used);
+  };
+  // 初めての接続先には、確かめずに繋がない。招待を開かせるだけで、IP アドレスを知られるため。
+  let askName = !known || params.has("name");
+  // 公開ルームは、見知らぬ人に見えることを確かめる。読み込み直したときは聞かない。
+  let warn = publicName !== undefined && !sessionStorage.getItem(`public@${location.hash}`);
+  // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
+  let roomName = sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
+
+  const { ask, close } = openQuestions();
+  for (let problem = ""; ; ) {
+    if (askName) {
+      const about = `接続先は ${host} です。同じルームの人には、互いの IP アドレスが見えます。名前は、次からは聞きません。`;
+      name = await ask("サーバーに繋ぐ", about, problem, "自分の名前", name);
+      remember(name);
+    }
+    if (!location.hash && roomName === undefined) {
+      roomName = await ask("新しいルームを作る", "招待 URL を渡した人だけが入れます。後から入った人には、それまでの会話も見えます。", askName ? "" : problem, "ルーム名");
+    }
+    if (warn) {
+      await ask(`公開ルーム「${publicName}」に入る`, `接続先は ${host} です。誰でも入れるので、見知らぬ人にも IP アドレスと会話が見えます。スーパーノードの運用者も会話を見ることができます。秘密の話には使わないでください。`);
+    }
+    askName = warn = false;
+    try {
+      const options = { profile: { name, app }, types: { ...types, ...roomTypes } };
+      let room: Room;
+      let invite = location.hash;
+      if (wanted.has("public")) {
+        const list = wanted.has("list");
+        ({ room, invite } = await createRoom({ supernode: server, ...options, kind: "public", roomName: publicName!, list }));
+      } else if (invite) room = await joinRoom(invite, { ...options, roomName });
+      else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options, roomName }));
+      if (room.kind === "public") sessionStorage.setItem(`public@${invite}`, "1");
+      params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
+      history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
+      close();
+      showHeader(room, location.origin + location.pathname + invite, name, remember);
+      showRoom(room, invite);
+      return room;
+    } catch (error) {
+      problem = explain(error);
+      const code = error instanceof VeinError ? error.code : undefined;
+      if (code === "invalid-data") askName = true;
+      else if (code === "invalid-room-name" && !location.hash) roomName = undefined;
+      else await ask("ルームに入れませんでした", problem);
+    }
+  }
+}
+
+/** 入る前に、1 つずつ聞く欄。label を省くと、確かめるだけになる。 */
+function openQuestions() {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
       <h1></h1>
       <p></p>
-      <label>名前 <input required maxlength="64" autocomplete="nickname"></label>
-      <button class="main">入る</button>
+      <label><span></span> <input required maxlength="64"></label>
+      <button class="main"></button>
       <p role="alert"></p>
     </form>`;
-  document.body.append(dialog);
-  const [title, about, , submit, alert] = dialog.querySelector("form")!.children as unknown as HTMLElement[];
-  const name = dialog.querySelector("input")!;
-  title!.textContent = location.hash ? "招待されたルームに入る" : "新しいルームを作る";
-  let server = SUPERNODE;
-  // 左の欄で「公開ルームを作る」を選んだとき。
-  const wanted = new URLSearchParams(location.hash.slice(1));
-  let publicName = wanted.get("public") ?? undefined;
-  try {
-    if (publicName !== undefined) server = new URL(wanted.get("server") ?? SUPERNODE).href;
-    else if (location.hash) ({ supernode: server, roomName: publicName } = describeInvite(location.hash));
-  } catch (error) {
-    alert!.textContent = explain(error);
-  }
-  const { host } = new URL(server);
-  const known = localStorage.getItem(`name@${host}`);
-  // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
-  name.value = params.get("name") || sessionStorage.getItem("name") || known || localStorage.getItem("name") || "";
-  about!.textContent = `接続先は ${host} です。参加者には、互いの IP アドレスが見えます。後から入った人には、それまでの会話も見えます。`;
-  if (publicName !== undefined) {
-    title!.textContent = `公開ルーム「${publicName}」に入る`;
-    about!.textContent = `接続先は ${host} です。誰でも入れるので、見知らぬ人にも IP アドレスと会話が見えます。スーパーノードの運用者も会話を見ることができます。秘密の話には使わないでください。`;
-  }
   dialog.oncancel = (event) => event.preventDefault();
-  dialog.showModal();
-
-  // 初めての接続先には、確かめずに繋がない。招待を開かせるだけで、IP アドレスを知られるため。
-  // 公開ルームは、見知らぬ人に見えることを、入るたびに確かめる。読み込み直したときは聞かない。
-  let ask = !known || params.has("name") || (publicName !== undefined && !sessionStorage.getItem(`public@${location.hash}`));
-  for (;;) {
-    if (ask) await new Promise<void>((resolve) => (dialog.onsubmit = (event) => (event.preventDefault(), resolve())));
-    ask = true;
-    submit!.toggleAttribute("disabled", true);
-    try {
-      const options = { profile: { name: name.value, app }, types: { ...types, ...roomTypes } };
-      let room: Room;
-      let invite = location.hash;
-      // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
-      const roomName = sessionStorage.getItem(`room@${invite}`) ?? undefined;
-      if (wanted.has("public")) {
-        const list = wanted.has("list");
-        ({ room, invite } = await createRoom({ supernode: server, ...options, kind: "public", roomName: publicName!, list }));
-      } else if (invite) room = await joinRoom(invite, { ...options, roomName });
-      else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options }));
-      const remember = (used: string) => {
-        for (const storage of [sessionStorage, localStorage]) storage.setItem("name", used);
-        localStorage.setItem(`name@${host}`, used);
-      };
-      remember(name.value);
-      if (room.kind === "public") sessionStorage.setItem(`public@${invite}`, "1");
-      params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
-      history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
-      showHeader(room, location.origin + location.pathname + invite, name.value, remember);
-      dialog.remove();
-      showRoom(room, invite);
-      return room;
-    } catch (error) {
-      alert!.textContent = explain(error);
+  document.body.append(dialog);
+  const [title, about, field, submit, alert] = dialog.querySelector("form")!.children as unknown as HTMLElement[];
+  const input = dialog.querySelector("input")!;
+  const ask = (heading: string, text: string, problem = "", label?: string, value = "") =>
+    new Promise<string>((resolve) => {
+      title!.textContent = heading;
+      about!.textContent = text;
+      alert!.textContent = problem;
+      field!.hidden = input.disabled = label === undefined;
+      field!.firstElementChild!.textContent = label ?? "";
+      input.value = value;
+      submit!.textContent = label ? "決める" : "続ける";
       submit!.toggleAttribute("disabled", false);
-    }
-  }
+      if (!dialog.open) dialog.showModal();
+      if (label) input.focus();
+      dialog.onsubmit = (event) => {
+        event.preventDefault();
+        submit!.toggleAttribute("disabled", true); // 次を聞くか、入るまで。
+        resolve(input.value);
+      };
+    });
+  return { ask, close: () => dialog.remove() };
 }
 
 /** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
@@ -158,13 +190,23 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
       prompt("この URL を相手に渡してください", invite);
     }
   });
+  const rename = async (next: string) => {
+    await room.setName(next);
+    me.textContent = name = next;
+  };
+  // 左の欄で開いた、ほかのルームの名前も一緒に変える。
+  const outer = window.name === FRAME ? parent : window;
   const me = button(name, () =>
     askNewName("自分の名前", name, async (next) => {
-      await room.setName(next);
+      await rename(next);
       remember(next);
-      me.textContent = name = next;
+      outer.dispatchEvent(new CustomEvent("vein-name", { detail: next }));
     }),
   );
+  outer.addEventListener("vein-name", (event) => {
+    const next: string = (event as CustomEvent).detail;
+    if (next !== name) rename(next).catch(() => {}); // もう離れたルーム。
+  });
   me.id = "me";
   const roomName = button("", () => askNewName("ルーム名（全員に見えます）", room.roomName ?? "", (next) => room.setRoomName(next)));
   Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
@@ -246,4 +288,6 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   });
   show();
   showRoomName();
+  // 全員が抜けたルームに、招待で最初に入った。名前は消えているので、付けてもらう。
+  if (room.isFirst && !room.roomName) roomName.click();
 }

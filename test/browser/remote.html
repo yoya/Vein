@@ -27,6 +27,15 @@ const tools = {
     // 隠れている窓では描画の合図が来ない。来なくても描くようにする。
     frame.contentWindow.requestAnimationFrame = (draw) => setTimeout(draw, 16);
   },
+  /** 聞かれたことに答えて入る。 */
+  async enter() {
+    while (!tools.find("#me") || tools.find("dialog")) {
+      const input = tools.find("dialog input:enabled");
+      if (input && !input.value) input.value = "試験";
+      tools.find("dialog button:enabled")?.click();
+      await sleep(100);
+    }
+  },
   say(text) {
     tools.find("[name=text]").value = text;
     tools.find("#compose").requestSubmit();

@@ -123,6 +123,8 @@ interface Remote {
 
 export class Mesh {
   readonly nodeId: string;
+  /** 入ったとき、ほかに誰もいなかったか。 */
+  isFirst = false;
   readonly #me: Identity;
   readonly #room: PrivateRoom | PublicRoom;
   /** この public room が、一覧に載っているか。入るまでは、載せたいか。スーパーノードが再起動しても、同じに戻る。 */
@@ -346,6 +348,7 @@ export class Mesh {
     this.#turn = turn;
     this.#turnAt = Date.now();
     this.#rejoinDelay = FIRST_REJOIN_DELAY;
+    if (!again) this.isFirst = members.length === 0;
     if (again) this.#options.onReconnected?.();
     else this.#first.resolve();
 

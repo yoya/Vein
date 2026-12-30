@@ -145,12 +145,11 @@ async function test(supernode: Supernode): Promise<void> {
     const query = `/samples/${sample}/?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);
     await pc.until("名前の欄が出る", "!!t.find('dialog[open]')");
-    await pc.run("t.find('dialog button').click()");
-    await pc.until("入る", "!t.find('dialog')");
+    await pc.run("t.enter()");
     const hash = await pc.run("t.frame.contentWindow.location.hash");
     await iphone.run(`t.open(${JSON.stringify(`${query}iPhone${hash}`)})`);
     await iphone.until("名前の欄が出る", "!!t.find('dialog[open]')");
-    await iphone.run("t.find('dialog button').click()");
+    await iphone.run("t.enter()");
     for (const r of both) await r.until("互いに見える", "t.text('summary') === '自分と 1 人'");
   };
   /** 画面に出ている、その言葉で始まる文字。 */
