@@ -1,0 +1,344 @@
+# Vein の使い方
+
+ブラウザのアプリに、リアルタイムの共有を組み込むための文書です。最小のコード、場面ごとの例、すべての API の順に説明します。
+
+Vein は開発中です。npm のパッケージはまだなく、手元の PC の中だけで試せます。public room は、まだ使えません。
+
+## 1. 最小のコード
+
+Node.js 22.14 以降が必要です。リポジトリの最上位で、最初に 1 回だけ実行します。
+
+```bash
+npm install
+```
+
+`samples/hello/index.html` を作り、次の内容を書きます。
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<p><a id="invite" target="_blank"></a></p>
+<ul id="log"></ul>
+<form><input name="text" required> <button>送る</button></form>
+<script type="module">
+import { createRoom, joinRoom } from "/src/client/index.ts";
+
+const profile = { name: "名無し", app: "org.example.hello" };
+let room;
+if (location.hash) {
+  // 招待リンクから開いた人
+  room = await joinRoom(location.hash, { profile });
+} else {
+  // ルームを作る人
+  const created = await createRoom({ supernode: "ws://127.0.0.1:8787/", profile });
+  room = created.room;
+  const link = document.querySelector("#invite");
+  link.href = created.invite;
+  link.textContent = "このリンクを相手に渡す";
+}
+
+function show(line) {
+  const item = document.createElement("li");
+  item.textContent = line; // 届いた文字を、HTML として扱わない
+  document.querySelector("#log").append(item);
+}
+room.on("message", ({ from, data }) => show(`${from.name}: ${data.text}`));
+
+document.querySelector("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const { text } = event.target.elements;
+  await room.send("vein.text", { text: text.value });
+  show(`自分: ${text.value}`);
+  text.value = "";
+};
+</script>
+```
+
+次のコマンドで、スーパーノードとページの配信が始まります。
+
+```bash
+npm run samples
+```
+
+http://127.0.0.1:8780/samples/hello/ を開き、出てきたリンクを別の窓で開くと、2 つの窓の間で文字を送れます。
+
+名前の入力、参加者の一覧、画像、再接続の表示まで備えた例は [samples/chat/](../samples/chat/) にあります。
+
+### 知っておくこと
+
+- **招待を知っている人は、誰でも入れます。** 招待には、ルームの鍵が入っています。鍵は `#` の後ろにあるので、ページを配るサーバーには送られません。
+- **参加者には、互いの IP アドレスが見えます。** 直接繋がるためです。招待を開いただけで繋がないよう、実際のアプリでは、入る前に利用者に確かめてください。
+- **名前は本人の申告です。** 同じ名前の人が 2 人いることもあります。人を見分けるときは `nodeId` を使います。
+- **届いたデータは、相手が自由に作れます。** 画面には `textContent` で出し、`innerHTML` に入れないでください。
+- **後から入った人にも、それまでの会話が見えます。** 参加者が 1000 通か 1 か月まで持ち、互いに渡します。入る前の画面で、利用者に知らせてください。全員が抜けると消えます。
+
+## 2. 場面ごとの例
+
+2 章の例では、`room` は入った後のルーム、`file` は `<input type="file">` などで選んだファイル、`nodeId` は相手の ID です。TypeScript でもそのまま使えます。
+
+### 参加者を表示する
+
+```ts
+const list = document.createElement("ul");
+document.body.append(list);
+
+const show = () => {
+  list.replaceChildren(...room.members.map((member) => {
+    const item = document.createElement("li");
+    item.textContent = member.name || "名前不明";
+    return item;
+  }));
+};
+room.on("member-join", show); // 先にいた人についても起きる
+room.on("member-leave", show);
+show();
+```
+
+### 過去の分を、時刻の順に並べる
+
+参加する前や、離れている間のメッセージは、`past` が `true` で届きます。新しいメッセージより後に届くこともあるので、`at` の順に並べます。
+
+```ts
+const lines = [{ at: new Date(), text: "ルームに入った" }];
+room.on("message", ({ from, data, at, past }) => {
+  lines.push({ at, text: `${from.name}: ${data.text}${past ? "（過去）" : ""}` });
+  lines.sort((a, b) => a.at.getTime() - b.at.getTime());
+});
+```
+
+- `from` は、もうルームにいない人のことがあります。
+- `at` は、渡してくれた人が受け取ったという時刻です。本人の発言は書き換えられませんが、時刻と順番は、渡す人が偽れます。
+- 1 人宛てのものと、`publish` で送ったものは残りません。
+
+### 画像とファイルを送る
+
+```ts
+room.on("file", async ({ from, name, size, isImage, blob }) => {
+  if (!isImage) return; // 中身は、blob() を呼ぶまで受け取らない
+  try {
+    const data = await blob({ onProgress: (ratio) => console.log(`${name} ${Math.round(ratio * 100)}%`) });
+    document.body.append(Object.assign(new Image(), { src: URL.createObjectURL(data), alt: name }));
+  } catch {
+    console.log(`${from.name} の ${name}（${size} バイト）を受け取れない`);
+  }
+});
+
+await room.sendFile(file, {
+  onProgress: ({ nodeId, ratio }) => console.log(`${nodeId} が ${Math.round(ratio * 100)}% 受け取った`),
+});
+```
+
+### 声で話す
+
+マイクは、HTTPS か `localhost` のページでだけ使えます。`request()` を呼ぶと、ブラウザが利用者に許可を求めます。
+
+```ts
+const talk = document.createElement("button");
+talk.textContent = "話す";
+document.body.append(talk);
+talk.onclick = async () => {
+  try {
+    if (room.mic.on || room.mic.waiting > 0) room.mic.release();
+    else await room.mic.request();
+  } catch (error) {
+    if (error instanceof VeinError) console.log(`話せない: ${error.code}`);
+  }
+};
+room.on("mic", ({ on, waiting }) => {
+  talk.textContent = on ? "止める" : waiting > 0 ? `順番待ち ${waiting} 番目` : "話す";
+});
+
+room.on("audio", ({ from, stream }) => {
+  const player = Object.assign(new Audio(), { srcObject: stream });
+  player.play().catch(() => console.log(`画面に触れると、${from.name} の声が出ます`));
+});
+room.on("speakers", (members) => console.log("話せる状態の人:", members.map((m) => m.name).join()));
+```
+
+- 声は、人ごとに別の `stream` で届きます。混ざっていないので、音量や方向を人ごとに変えられます。例は [samples/voice/](../samples/voice/) にあります。
+- `speakers` は、マイクを入れている人の一覧です。今まさに声を出しているかは、`stream` の大きさを調べます。
+- マイクを切った人の声は、`stream` を持ち続けていても鳴りません。
+- 11 人以上のルームでは、同時に話せるのは 4 人までです。いっぱいのときに `request()` を呼ぶと、順番が来て話し始めるまで待ちます。待つのをやめるには `release()` を呼びます。待っている人がいると、5 分を超えて話している人のマイクが自動で切れます。
+- 11 人以上のルームの声には、Chrome 130 以降か Safari 26 以降が必要です。対応していないブラウザでは声が聞こえず、`request()` は `mic-unavailable` で失敗します。
+
+### 独自のデータを送る
+
+種類の名前と、中身が正しいかを調べる関数を、入るときに渡します。名前は、自分が持つドメイン名を逆順にしたもので始めます。
+
+```ts
+const board = await joinRoom(location.hash, {
+  profile: { name: "Alice", app: "org.example.board" },
+  types: {
+    "org.example.board.line": {
+      version: 1,
+      check: (d: any) => Array.isArray(d?.points) && d.points.length <= 500 && d.points.every(Number.isFinite),
+    },
+    "org.example.board.cursor": { version: 1, check: (d: any) => Number.isFinite(d?.x) && Number.isFinite(d?.y) },
+  },
+});
+
+board.on("message", ({ from, type, data }) => {
+  if (type === "org.example.board.line") console.log(`${from.name} の線`, data.points);
+});
+board.on("value", ({ from, type, data }) => {
+  if (type === "org.example.board.cursor") console.log(`${from.name} の位置`, data.x, data.y);
+});
+
+// 1 つも欠けてはいけないもの
+await board.send("org.example.board.line", { points: [0, 0, 10, 10] });
+// 最新の値だけが届けばよいもの
+addEventListener("pointermove", (event) => {
+  board.publish("org.example.board.cursor", { x: event.clientX, y: event.clientY });
+});
+```
+
+### 1 人だけに送る
+
+```ts
+room.on("message", ({ from, data, direct }) => {
+  if (direct) console.log(`${from.name} から自分だけに: ${data.text}`);
+});
+
+await room.send("vein.text", { text: "あなただけに" }, { to: nodeId });
+console.log("相手が受け取った");
+```
+
+### 途中から入った人に、今の状態を渡す
+
+1000 通を超えることのある絵や、`publish` で送った値などは、過去の分だけでは今の状態になりません。そのときは、先にいた人が送ります。実際の例は [samples/board/](../samples/board/) にあります。全員が送らないよう、`nodeId` が最も小さい人だけが送ります。
+
+```ts
+const state = { text: "今の状態" };
+room.on("member-join", ({ nodeId: newcomer }) => {
+  const others = room.members.map((m) => m.nodeId).filter((id) => id !== newcomer);
+  if (others.some((id) => id < room.nodeId)) return;
+  room.send("vein.text", state, { to: newcomer }).catch(() => {}); // 届く前に去ることもある
+});
+```
+
+自分が入ったときにも、先にいた人の `member-join` が起きるので、新しく入った人が古い人に送ることもあります。受け取った側は、自分がすでに状態を持っていれば無視してください。
+
+### 切れたときと、うまくいかないとき
+
+再接続は自動です。アプリは表示を変えるだけで済みます。スーパーノードと切れている間も、すでに繋がっている人とは送り合えます。
+
+```ts
+room.on("reconnecting", () => console.log("再接続中"));
+room.on("reconnected", () => console.log("戻った"));
+room.on("gap", ({ from, count }) => console.log(`${from.name} からの ${count} 通が失われた`));
+room.on("security-error", ({ detail }) => console.log(`警告: ${detail}`));
+room.on("closed", ({ reason }) => console.log(`終わった: ${reason}`)); // 自動では戻らない
+
+try {
+  await joinRoom("https://example.org/", { profile: { name: "Alice", app: "org.example.chat" } });
+} catch (error) {
+  if (error instanceof VeinError && error.code === "invalid-invite") console.log("招待 URL が正しくない");
+}
+```
+
+### 入る前に、招待の中身を見せる
+
+```ts
+const { supernode, exposesIpToStrangers } = describeInvite(location.hash);
+console.log(`接続先は ${new URL(supernode).host}`);
+if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見える");
+```
+
+## 3. すべての API
+
+### ルームに入る
+
+| 関数 | 内容 |
+|---|---|
+| `createRoom({ supernode, …入るときの指定 })` | ルームを作って入り、`{ room, invite }` を返す。`invite` は `#vein=…` の形で、どのページの URL の後ろにも付けられる |
+| `joinRoom(invite, 入るときの指定)` | 招待 URL の全体か `#vein=…` の部分を渡して入り、`Room` を返す |
+| `describeInvite(invite)` | 接続せずに `{ kind, supernode, exposesIpToStrangers }` を返す |
+
+| 入るときの指定 | 内容 |
+|---|---|
+| `profile.name` | 画面に出す名前。64 文字まで |
+| `profile.app` | アプリの名前。例 `org.example.chat` |
+| `types` | 独自の種類。`{ 種類名: { version, check } }`。`check(data, version)` が `true` を返したものだけを送り、受け取る。`version` は、受け取るときは送った側の版 |
+| `forward` | 11 人以上のルームで、ほかの人の分を次へ渡す役を引き受けるか。省くと、スマートフォンとタブレットでは断り、ほかでは引き受ける |
+| `relayOnly` | `true` なら、直接の経路を使わずスーパーノードに中継させる。試験用 |
+
+種類名とアプリの名前は、英数字で始まり、英数字と `.`、`_`、`-` からなる 64 文字までです。`vein.` で始まる種類名は使えません。
+
+`createRoom` と `joinRoom` の `await` の直後に、別の `await` を挟まずに `room.on` を呼んでください。挟むと、その間に起きたイベントを受け取れません。
+
+### Room
+
+| 項目 | 内容 |
+|---|---|
+| `nodeId` | 自分の ID。入るたびに変わる |
+| `members` | 自分以外の参加者の一覧。各項目は `{ nodeId, name, app, types }` |
+| `send(type, data, { to }?)` | 確実に、順番どおりに届ける。全員に送るときは、送り始めたら終わる。`to` に ID を渡すと 1 人だけに送り、相手が受け取るまで待つ |
+| `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
+| `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
+| `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
+| `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
+| `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
+| `mic.on`、`mic.waiting`、`mic.full` | 声を送っているか。話す順番（1 なら次、待っていなければ 0）。話している人がいっぱいか |
+| `block(nodeId)`、`unblock(nodeId)` | その人から届くものを、アプリに渡さない。相手には分からない。入り直すと別の ID になるので、効かなくなる |
+| `on(イベント名, 関数)` | イベントを受け取る。戻り値の関数を呼ぶと、受け取るのをやめる |
+| `leave()` | ルームを離れる。ページを閉じたときは自動で離れる |
+| `stats()` | 調査用。相手ごとの経路 `{ nodeId, path }` の一覧。`path` に `relay` があれば、中継を通っている。直接繋がっていない相手は `undefined` |
+
+自分が送ったものは、自分には届きません。
+
+`data` は、JSON にできる値か `Uint8Array` です。最初から使える種類は `vein.text`（`{ text }`）だけです。
+
+### イベント
+
+| 名前 | 渡される値 | 起きるとき |
+|---|---|---|
+| `member-join` | 参加者 | 誰かが入り、名前が分かった。先にいた人についても起きる。しばらく待っても名前が分からなければ、`name` は空 |
+| `member-leave` | 参加者 | 誰かが去った。通信が切れたままの人は、約 1 分後 |
+| `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
+| `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |
+| `file` | `{ from, name, mime, size, isImage, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
+| `audio` | `{ from, stream }` | 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに、新しく起きる |
+| `speakers` | 参加者の配列 | マイクを入れている、自分以外の人が変わった |
+| `mic` | `{ on, waiting, full }` | 自分のマイクが入ったか、切れたか、話す順番か空きが変わった。マイクを抜かれたときにも切れる |
+| `unknown` | `{ from, type, version }` | `types` にない種類が届いた。別のアプリが同じルームにいると起きる。ふつうは無視してよい |
+| `gap` | `{ from, count }` | 続きとして補えなかったメッセージの数。2 分を超えて離れていたときなど。その後、過去の分として届くことがある |
+| `reconnecting`、`reconnected` | なし | スーパーノードと切れた、戻った |
+| `security-error` | `{ nodeId, detail }` | なりすましや改ざんの疑いがある。その相手とは繋がない |
+| `closed` | `{ reason }` | 自動では戻れない理由で終わった。`leave()` では起きない |
+
+`file` の `blob({ onProgress }?)` を呼ぶと、中身を集めて `Blob` を返します。失敗したら、もう一度呼べます。`isImage` は、PNG・JPEG・WebP・GIF のとき `true` です。それ以外の `Blob` は、HTML などがアプリの権限で動かないよう、ただのデータ（`application/octet-stream`）として渡します。`mime` は相手の申告なので、信用しないでください。
+
+### エラー
+
+失敗すると、`code` で見分けられる `VeinError` を投げます。`closed` の `reason` も同じ値です。
+
+| `code` | 意味 |
+|---|---|
+| `invalid-invite` | 招待を読み取れない |
+| `unsupported-version`、`version` | 相手かスーパーノードと、Vein の版が合わない |
+| `unreachable` | スーパーノードに繋がらない |
+| `room-full` | 満員 |
+| `rate-limited` | 短い間に繰り返しすぎた |
+| `denied`、`bad-request` | スーパーノードに断られた |
+| `replaced` | 同じノードが別の接続で入り直した |
+| `invalid-data` | 種類が `types` にない、`check` を通らない、名前に使えない文字がある、空のファイルなど |
+| `too-large` | 1 通かファイルが大きすぎる |
+| `not-member` | `to` の相手がルームにいない |
+| `member-left` | 届いたことを確かめる前に、`to` の相手が去った |
+| `file-lost` | ファイルの残りを持つ人がいなくなった |
+| `busy` | 1 人宛ての送信待ちが多すぎる |
+| `mic-denied` | マイクの使用を断られた |
+| `mic-unavailable` | マイクがない、ほかのアプリが使っている、HTTPS でも `localhost` でもないページ |
+| `left` | ルームを離れた後に使った |
+| `not-supported` | まだ使えない機能（public room） |
+
+### 上限
+
+| 項目 | 上限 |
+|---|---|
+| 1 ルームの人数 | 100 人。スマートフォンなど、次へ渡さない人ばかりなら 10 人 |
+| 同時に話せる人数 | 10 人までのルームでは全員。11 人以上では 4 人 |
+| `vein.text` の文字 | UTF-8 で 8 KB（日本語で約 2,700 文字） |
+| 1 通の大きさ | 署名などを含めて 16 KB。大きいものは `sendFile` で送る |
+| 1 ファイル | 20 MB |
+| 途切れた間のメッセージを補える時間 | 2 分 |
