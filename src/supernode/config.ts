@@ -2,6 +2,7 @@
 // 間違った設定のまま動き出さないよう、少しでもおかしければ起動しない。
 
 import { BlockList, isIP, isIPv4 } from "node:net";
+import { normalizeRoomName } from "../protocol/room.ts";
 
 export interface PublicConfig {
   /** ノードから見た、このスーパーノードの URL。招待に入る。 */
@@ -27,6 +28,12 @@ export interface PublicConfig {
   publicRooms: boolean;
   /** public room の一覧を使わせるか。 */
   publicList: boolean;
+  /** 閉鎖する public room の名前。 */
+  closedRooms: string[];
+  /** 一覧から外す public room の名前。 */
+  hiddenRooms: string[];
+  /** 接続を断る IP アドレス。 */
+  deniedIps: BlockList;
 }
 
 export class ConfigError extends Error {}
@@ -34,7 +41,7 @@ export class ConfigError extends Error {}
 /** 番号を書かなかったときのポート。443 は別の Web サーバーが使っていることが多いので避ける。 */
 const DEFAULT_PORT = 4848;
 
-const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList"];
+const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList", "closedRooms", "hiddenRooms", "deniedIps"];
 
 export function readConfig(text: string): PublicConfig {
   let data: Record<string, unknown>;
@@ -65,6 +72,17 @@ export function readConfig(text: string): PublicConfig {
     const value = data[key] ?? false;
     if (typeof value !== "boolean") throw new ConfigError(`${key} は true か false にする`);
     return value;
+  };
+  const names = (key: string): string[] => {
+    const value = data[key] ?? [];
+    if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw new ConfigError(`${key} は ["ルーム名"] のような一覧にする`);
+    return value.map((name) => {
+      try {
+        return normalizeRoomName(name);
+      } catch {
+        throw new ConfigError(`${key} に、ルーム名として使えないものがある`);
+      }
+    });
   };
   if (flag("publicList") && !flag("publicRooms")) throw new ConfigError("publicList を使うには、publicRooms も true にする");
 
@@ -109,17 +127,20 @@ export function readConfig(text: string): PublicConfig {
     turnBind,
     turnPort: integer("turnPort", 3478, 65535),
     tls: tls as PublicConfig["tls"],
-    proxies: proxies === undefined ? undefined : readProxies(proxies),
+    proxies: proxies === undefined ? undefined : readIps("proxies", proxies),
     nodes: integer("nodes", 300, 10_000),
     relayMbps: integer("relayMbps", 200, 10_000),
     publicRooms: flag("publicRooms"),
     publicList: flag("publicList"),
+    closedRooms: names("closedRooms"),
+    hiddenRooms: names("hiddenRooms"),
+    deniedIps: readIps("deniedIps", data["deniedIps"] ?? []),
   };
 }
 
-function readProxies(value: unknown): BlockList {
-  const wrong = () => new ConfigError('proxies は ["127.0.0.1", "10.0.0.0/24"] のような、IP アドレスの一覧にする');
-  if (!Array.isArray(value) || value.length === 0) throw wrong();
+function readIps(key: "proxies" | "deniedIps", value: unknown): BlockList {
+  const wrong = () => new ConfigError(key + ' は ["127.0.0.1", "10.0.0.0/24"] のような、IP アドレスの一覧にする');
+  if (!Array.isArray(value) || (key === "proxies" && value.length === 0)) throw wrong();
   const list = new BlockList();
   for (const item of value) {
     const [ip, bits, ...rest] = String(item).split("/");
@@ -127,7 +148,7 @@ function readProxies(value: unknown): BlockList {
     const max = version === 6 ? 128 : 32;
     if (version === 0 || rest.length > 0) throw wrong();
     if (bits === undefined) list.addAddress(ip!, `ipv${version as 4 | 6}`);
-    // /0 は「誰でも元の IP アドレスを名乗れる」ことになるので、認めない。
+    // /0 は「誰でも元の IP アドレスを名乗れる」か「全員を断る」ことになるので、認めない。
     else if (/^\d{1,3}$/.test(bits) && Number(bits) >= 1 && Number(bits) <= max) {
       list.addSubnet(ip!, Number(bits), `ipv${version as 4 | 6}`);
     } else throw wrong();

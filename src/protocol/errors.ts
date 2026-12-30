@@ -28,6 +28,8 @@ export type ErrorCode =
   | "left"
   /** この版では、まだ使えない。 */
   | "not-supported"
+  /** public room の作成者ではない。 */
+  | "not-owner"
   /** スーパーノードに断られた。 */
   | ErrorReason;
 

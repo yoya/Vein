@@ -7,7 +7,7 @@ import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
 import { MAX_MESSAGE_SIZE } from "../protocol/messages.ts";
-import { clientIp, limitKey } from "./client-ip.ts";
+import { clientIp } from "./client-ip.ts";
 import type { PublicConfig } from "./config.ts";
 import { Hub, PUBLIC_ROOM_LIMITS } from "./hub.ts";
 import type { HubLimits } from "./hub.ts";
@@ -156,7 +156,7 @@ function serve(
     }
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
       const session = hub.open({
-        ip: limitKey(ip),
+        ip,
         send: (text) => {
           // 受け取らない相手のために、ためこみ続けない。
           if (webSocket.bufferedAmount > MAX_BUFFERED) webSocket.terminate();

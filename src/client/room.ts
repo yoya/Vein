@@ -160,6 +160,8 @@ export interface RoomEvents {
   unknown: { from: Member; type: string; version: number };
   /** 届かずに失われたメッセージの数。 */
   gap: { from: Member; count: number };
+  /** public room の作成者が決まったか、替わった。nodeId は自分のこともある。 */
+  "owner-change": { nodeId: string };
   reconnecting: undefined;
   reconnected: undefined;
   "security-error": { nodeId: string; detail: string };
@@ -283,6 +285,31 @@ export class Room {
   /** 誰にでも見える一覧に載っているか。 */
   get listed(): boolean {
     return this.#mesh.listed;
+  }
+
+  /** public room の作成者の nodeId。private room にはいない。入った直後は、まだ undefined のことがある。 */
+  get owner(): string | undefined {
+    return this.#mesh.owner;
+  }
+
+  /**
+   * 退出させる。public room の作成者だけが使える。
+   * 相手には closed（banned）で伝わり、同じ IP アドレスからは 1 時間入れない。回線を変えた人は防げない。
+   */
+  kick(nodeId: string): void {
+    this.#manage("kick", nodeId);
+  }
+
+  /** 自分が抜けたときに、作成者を引き継ぐ人を決める。決めなければ、一番長くいる人になる。 */
+  setHeir(nodeId: string): void {
+    this.#manage("owner", nodeId);
+  }
+
+  #manage(type: "kick" | "owner", nodeId: string): void {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    if (this.owner !== this.nodeId) throw new VeinError("not-owner", "public room の作成者ではない");
+    if (!this.#entries.has(nodeId)) throw new VeinError("not-member", "ルームにいない人");
+    this.#mesh.manage(type, nodeId);
   }
 
   /** 自分以外の参加者。 */
@@ -554,6 +581,7 @@ export class Room {
         }
         void delivery.receive(from, typeof data === "string" ? data : new Uint8Array(data));
       },
+      onOwner: (nodeId) => this.#emit("owner-change", { nodeId }),
       onReconnecting: () => this.#emit("reconnecting", undefined),
       onReconnected: () => this.#emit("reconnected", undefined),
       onSecurityError: (detail, nodeId) => this.#emit("security-error", { nodeId, detail }),

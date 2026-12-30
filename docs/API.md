@@ -294,6 +294,9 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
 | `mic.on`、`mic.waiting`、`mic.full` | 声を送っているか。話す順番（1 なら次、待っていなければ 0）。話している人がいっぱいか |
 | `block(nodeId)`、`unblock(nodeId)` | その人から届くものを、アプリに渡さない。相手には分からない。入り直すと別の ID になるので、効かなくなる |
+| `owner` | 公開ルームの作成者の ID。招待制のルームでは `undefined` |
+| `kick(nodeId)` | 公開ルームの作成者だけ。退出させる。相手には `closed`（`banned`）で伝わり、同じ IP アドレスからは 1 時間入れない。同じ回線のほかの人も入れなくなる。回線を変えた人は防げない |
+| `setHeir(nodeId)` | 公開ルームの作成者だけ。自分が抜けたときに引き継ぐ人を決める。決めなければ、一番長くいる人になる |
 | `on(イベント名, 関数)` | イベントを受け取る。戻り値の関数を呼ぶと、受け取るのをやめる |
 | `leave()` | ルームを離れる。ページを閉じたときは自動で離れる |
 | `stats()` | 調査用。相手ごとの経路 `{ nodeId, path }` の一覧。`path` に `relay` があれば、中継を通っている。直接繋がっていない相手は `undefined` |
@@ -319,6 +322,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `mic` | `{ on, waiting, full }` | 自分のマイクが入ったか、切れたか、話す順番か空きが変わった。マイクを抜かれたときにも切れる |
 | `unknown` | `{ from, type, version }` | `types` にない種類が届いた。別のアプリが同じルームにいると起きる。ふつうは無視してよい |
 | `gap` | `{ from, count }` | 続きとして補えなかったメッセージの数。2 分を超えて離れていたときなど。その後、過去の分として届くことがある |
+| `owner-change` | `{ nodeId }` | 公開ルームの作成者が替わった。自分のこともある |
 | `reconnecting`、`reconnected` | なし | スーパーノードと切れた、戻った |
 | `security-error` | `{ nodeId, detail }` | なりすましや改ざんの疑いがある。その相手とは繋がない |
 | `closed` | `{ reason }` | 自動では戻れない理由で終わった。`leave()` では起きない |
@@ -356,6 +360,9 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `mic-unavailable` | マイクがない、ほかのアプリが使っている、HTTPS でも `localhost` でもないページ |
 | `left` | ルームを離れた後に使った |
 | `not-supported` | 使えない操作（公開ルームの名前の変更） |
+| `not-owner` | 公開ルームの作成者ではないのに、`kick` か `setHeir` を使った |
+| `banned` | 退出させられたか、この IP アドレスが拒否されている |
+| `closed` | 運用者がルームを閉鎖した |
 | `public-off` | このスーパーノードでは公開ルームを使えない |
 
 ### 上限

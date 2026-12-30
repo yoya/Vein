@@ -78,6 +78,8 @@ export interface MeshEvents {
   onSecurityError?(detail: string, nodeId: string): void;
   /** 戻れない理由で終わった。leave() では呼ばない。 */
   onClosed?(reason: ErrorCode): void;
+  /** public room の作成者が決まったか、替わった。 */
+  onOwner?(nodeId: string): void;
 }
 
 export interface Mode {
@@ -125,6 +127,8 @@ export class Mesh {
   readonly #room: PrivateRoom | PublicRoom;
   /** この public room が、一覧に載っているか。入るまでは、載せたいか。スーパーノードが再起動しても、同じに戻る。 */
   listed: boolean;
+  /** public room の作成者。 */
+  owner: string | undefined;
   readonly #options: MeshOptions;
   readonly #remotes = new Map<string, Remote>();
   /** 相手ごとの最後の接続番号。古い offer の使い回しを防ぐため、相手が去っても消さない。 */
@@ -219,6 +223,17 @@ export class Mesh {
     if (wasOpen) this.#options.onLinkLost?.(nodeId);
   }
 
+  /** 退出させるか、引き継ぐ人にする。作成者でなければ、スーパーノードが無視する。 */
+  manage(type: "kick" | "owner", nodeId: string): void {
+    this.#post({ type, nodeId });
+  }
+
+  #setOwner(nodeId: string): void {
+    if (nodeId === this.owner) return;
+    this.owner = nodeId;
+    this.#options.onOwner?.(nodeId);
+  }
+
   leave(): void {
     if (this.#state === "closed") return;
     this.#post({ type: "leave" });
@@ -294,7 +309,11 @@ export class Mesh {
       }
       case "welcome":
         this.listed = message.listed ?? false;
-        return this.#welcome(message.members, message.turn, message.topology);
+        await this.#welcome(message.members, message.turn, message.topology);
+        if (message.owner !== undefined) this.#setOwner(message.owner);
+        return;
+      case "owner":
+        return this.#setOwner(message.nodeId);
       case "topology":
         return this.#setTopology(message);
       case "speakers":

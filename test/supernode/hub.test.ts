@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { BlockList } from "node:net";
 import { test } from "node:test";
 import { fromBase64Url, toBase64Url } from "../../src/protocol/bytes.ts";
 import { createIdentity } from "../../src/protocol/identity.ts";
@@ -380,4 +381,91 @@ test("public room には、人数・接続・参加の回数・一覧に載せ�
   await enterPublic(env, "D", { ip: "1" });
   assert.equal(reason((await enterPublic(env, "D", { ip: "1" })).last()), "rate-limited", "参加の回数");
   assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["A"]);
+});
+
+const PER_IP = { connections: 100, joinsPerMinute: 100 };
+const ownerOf = (c: { got: ServerMessage[] }) =>
+  c.got.reduce<string | undefined>((o, m) => (m.type === "welcome" ? m.owner : m.type === "owner" ? m.nodeId : o), undefined);
+
+test("public room の作成者だけが退出させられ、同じ IP からは 1 時間入れない", async () => {
+  const env = setup({ perIp: PER_IP, publicRooms: PUBLIC_ROOM_LIMITS });
+  const owner = await enterPublic(env, "A", { ip: "10.0.0.1" });
+  const bad = await enterPublic(env, "A", { ip: "10.0.0.2" });
+  const away = await enterPublic(env, "A", { ip: "10.0.0.3" });
+  assert.equal(ownerOf(bad), owner.me.nodeId);
+
+  await bad.send({ type: "kick", nodeId: owner.me.nodeId });
+  await owner.send({ type: "kick", nodeId: owner.me.nodeId });
+  assert.equal(owner.state.closed || bad.state.closed, false, "作成者でない人の要求か、自分への要求が効いた");
+
+  away.close();
+  await owner.send({ type: "kick", nodeId: bad.me.nodeId });
+  assert.equal(reason(bad.last()), "banned");
+  assert.ok(bad.state.closed);
+  assert.deepEqual(owner.last(), { type: "member-leave", nodeId: bad.me.nodeId });
+  assert.ok(env.revoked.includes(bad.me.nodeId), "中継を切っていない");
+  const back = await enterPublic(env, "A", { ip: "10.0.0.3", me: away.me });
+  assert.ok(back.got.some((m) => m.type === "member-leave" && m.nodeId === bad.me.nodeId), "切れていた人に伝わらない");
+
+  assert.equal(reason((await enterPublic(env, "A", { ip: "10.0.0.2" })).last()), "banned", "別の鍵で入り直せた");
+  assert.equal((await enterPublic(env, "B", { ip: "10.0.0.2" })).last().type, "welcome", "別のルームまで断った");
+  await owner.send({ type: "leave" });
+  await back.send({ type: "leave" });
+  assert.equal(reason((await enterPublic(env, "A", { ip: "10.0.0.2" })).last()), "banned", "空になったら入れた");
+  env.clock.now += 61 * 60_000;
+  env.hub.sweep();
+  assert.equal((await enterPublic(env, "A", { ip: "10.0.0.2" })).last().type, "welcome", "期限が過ぎても入れない");
+});
+
+test("作成者が抜けると、指名された人か、一番長くいる人が引き継ぐ。private room に作成者はいない", async () => {
+  const env = setup({ publicRooms: PUBLIC_ROOM_LIMITS });
+  const [a, b, c, d] = [await enterPublic(env, "A"), await enterPublic(env, "A"), await enterPublic(env, "A"), await enterPublic(env, "A")];
+  await b.send({ type: "owner", nodeId: b.me.nodeId });
+  await b.send({ type: "owner", nodeId: d.me.nodeId });
+  await a.send({ type: "owner", nodeId: c.me.nodeId });
+  await a.send({ type: "leave" });
+  for (const x of [b, c, d]) assert.equal(ownerOf(x), c.me.nodeId, "指名された人にならない");
+
+  // 切れただけでは替わらず、去ったとみなされたら替わる。
+  c.close();
+  assert.equal(ownerOf(b), c.me.nodeId);
+  env.clock.now += 59_000;
+  await b.send({ type: "alive" });
+  await d.send({ type: "alive" });
+  env.clock.now += 2000;
+  env.hub.sweep();
+  assert.equal(ownerOf(d), b.me.nodeId, "一番長くいる人にならない");
+  await b.send({ type: "kick", nodeId: d.me.nodeId });
+  assert.equal(reason(d.last()), "banned", "引き継いだ人が退出させられない");
+
+  const room = await newRoom();
+  const x = await enter(env, room);
+  const y = await enter(env, room);
+  assert.equal(ownerOf(x), undefined);
+  await x.send({ type: "kick", nodeId: y.me.nodeId });
+  assert.equal(y.state.closed, false, "private room で退出させられた");
+});
+
+test("運用者が、動かしたままルームを閉鎖し、一覧から外し、IP を拒否できる", async () => {
+  const env = setup({ perIp: PER_IP, publicRooms: PUBLIC_ROOM_LIMITS });
+  const a = await enterPublic(env, "A", { ip: "10.0.0.1", list: "A" });
+  const b = await enterPublic(env, "B", { ip: "10.0.0.2", list: "B" });
+  const c = await enterPublic(env, "C", { ip: "10.0.1.1", list: "C" });
+  const secret = await enter(env, await newRoom(), undefined, "10.0.1.2");
+  const v6 = env.connect("2001:db8::5");
+  const deniedIps = new BlockList();
+  deniedIps.addSubnet("10.0.1.0", 24, "ipv4");
+  deniedIps.addSubnet("2001:db8::", 32, "ipv6");
+  env.hub.moderate({ closedRooms: new Set([a.roomId]), hiddenRooms: new Set([b.roomId]), deniedIps });
+  assert.equal(reason(a.last()), "closed");
+  assert.equal(b.state.closed, false);
+  for (const x of [c, secret, v6]) assert.equal(reason(x.last()), "banned");
+  assert.equal(reason(env.connect("10.0.1.9").last()), "banned");
+  assert.equal(reason((await enterPublic(env, "A", { ip: "10.0.0.5" })).last()), "closed");
+  assert.deepEqual((await list(env)).rooms, []);
+  assert.equal(env.hub.roomCount, 1);
+
+  env.hub.moderate({ closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList() });
+  assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["B"]);
+  assert.equal((await enterPublic(env, "A", { ip: "10.0.1.1" })).last().type, "welcome");
 });

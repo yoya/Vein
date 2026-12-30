@@ -28,11 +28,16 @@ a { color: var(--accent); }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.5rem; background: var(--card); border-bottom: 1px solid var(--line); }
 header details { position: relative; }
 header summary { cursor: pointer; }
-header ul { position: absolute; z-index: 1; margin: 0.5rem 0 0; padding: 0.75rem; list-style: none; min-width: 14rem; max-height: 60dvh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 0.5rem 1.5rem #0003; }
+header ul { position: absolute; z-index: 1; margin: 0.5rem 0 0; padding: 0.75rem; list-style: none; width: max-content; min-width: 14rem; max-width: 19rem; max-height: 60dvh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 1rem; box-shadow: 0 0.5rem 1.5rem #0003; }
+@media (max-width: 40rem) {
+  header { position: relative; }
+  header details { position: static; }
+  header ul { inset: auto 0.5rem auto; width: auto; max-width: none; }
+}
 header ul:empty { display: none; }
-header li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; overflow-wrap: anywhere; }
-header li + li { margin-top: 0.5rem; }
-header li button { flex: none; }
+header li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.25rem 0.5rem; overflow-wrap: anywhere; }
+header li + li { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+header li button { flex: none; padding: 0.25rem 0.7rem; font-size: 0.9rem; }
 #me, #room { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #room { font-weight: 600; }
 #me::after, #room:not(:disabled)::after { content: " ✎"; color: var(--quiet); }

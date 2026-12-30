@@ -13,6 +13,10 @@ import { WebSocket } from "ws";
 import { clientIp, limitKey } from "../../src/supernode/client-ip.ts";
 import { ConfigError, isPrivateIp, readConfig } from "../../src/supernode/config.ts";
 import { listenPublic } from "../../src/supernode/listen.ts";
+import { Hub } from "../../src/supernode/hub.ts";
+import type { Moderation } from "../../src/supernode/hub.ts";
+import { watchModeration } from "../../src/supernode/main-public.ts";
+import { publicRoomId } from "../../src/protocol/room.ts";
 
 const TLS = { url: "wss://vein.example.org", publicIp: "203.0.113.5", tls: { cert: "c", key: "k" } };
 const PROXY = { url: "wss://vein.example.org", publicIp: "203.0.113.5", proxies: ["127.0.0.1", "10.0.0.0/24"] };
@@ -54,6 +58,10 @@ test("公開用の設定に少しでもおかしな点があれば、起動し�
     "誰でもプロキシ": { ...PROXY, proxies: ["0.0.0.0/0"] },
     "プロキシが名前": { ...PROXY, proxies: ["localhost"] },
     "公開ルームが文字列": { ...TLS, publicRooms: "true" },
+    "閉鎖するルームが文字列": { ...TLS, closedRooms: "広場" },
+    "使えないルーム名": { ...TLS, hiddenRooms: [""] },
+    "全員を拒否": { ...TLS, deniedIps: ["0.0.0.0/0"] },
+    "拒否が名前": { ...TLS, deniedIps: ["example.org"] },
     "一覧だけ": { ...TLS, publicList: true },
     "一覧": [],
     "null": null,
@@ -163,5 +171,35 @@ test("プロキシ経由の公開用：元の IP ごとに上限が働き、プ�
   } finally {
     for (const socket of sockets) socket.terminate();
     await supernode.close();
+  }
+});
+
+test("設定ファイルの閉鎖・除外・拒否は、起動し直さずに効く。誤りがあれば、前のものを使う", async (t) => {
+  const work = await mkdtemp(join(tmpdir(), "vein-config-"));
+  const file = join(work, "vein.json");
+  t.mock.method(console, "log", () => {});
+  const errors = t.mock.method(console, "error", () => {});
+  const got: Moderation[] = [];
+  const hub = { moderate: (m: Moderation) => void got.push(m) } as unknown as Hub;
+  const first = JSON.stringify(TLS);
+  await writeFile(file, first);
+  const stop = watchModeration(file, first, hub, 20);
+  const until = async (condition: () => boolean) => {
+    for (let i = 0; !condition(); i++) {
+      assert.ok(i < 200, "時間内に起きない");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  try {
+    await writeFile(file, "{");
+    await until(() => errors.mock.callCount() > 0);
+    assert.equal(got.length, 0);
+    await writeFile(file, JSON.stringify({ ...TLS, closedRooms: [" 広場 "], hiddenRooms: ["裏"], deniedIps: ["198.51.100.0/24"] }));
+    await until(() => got.length > 0);
+    assert.ok(got[0]!.closedRooms.has(await publicRoomId("広場")) && got[0]!.hiddenRooms.has(await publicRoomId("裏")));
+    assert.ok(got[0]!.deniedIps.check("198.51.100.7"));
+  } finally {
+    stop();
+    await rm(work, { recursive: true, force: true });
   }
 });

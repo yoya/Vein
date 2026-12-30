@@ -14,6 +14,9 @@ const REASONS: Partial<Record<VeinError["code"], string>> = {
   "unsupported-version": "ページが古いため、この招待を開けません",
   unreachable: "スーパーノードに繋がりません",
   "public-off": "このスーパーノードでは、公開ルームを使えません",
+  banned: "退出させられたか、この回線からは入れません",
+  closed: "このルームは、運用者が閉鎖しました",
+  "not-owner": "作成者だけができます",
   "room-full": "ルームが満員です",
   "rate-limited": "混み合っています。少し待ってください",
   "invalid-room-name": "使えない文字が含まれているか、長すぎます",
@@ -163,7 +166,6 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     }),
   );
   me.id = "me";
-  me.title = "名前を変える";
   const roomName = button("", () => askNewName("ルーム名（全員に見えます）", room.roomName ?? "", (next) => room.setRoomName(next)));
   Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
   if (room.kind === "public") {
@@ -187,6 +189,8 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   document.querySelector("header")!.replaceChildren(roomName, copy, me, people, others, status);
 
   const blocked = new Set<string>();
+  /** 自分が作成者のとき、抜けたら引き継ぐ人。 */
+  let heir: string | undefined;
   const row = ({ nodeId, name }: Member) => {
     const item = document.createElement("li");
     const isBlocked = blocked.has(nodeId);
@@ -196,16 +200,40 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
       if (!blocked.delete(nodeId)) blocked.add(nodeId);
       show();
     }));
+    if (nodeId === room.owner) item.prepend("★ ");
+    if (room.owner === room.nodeId) {
+      const manage = (label: string, action: () => void) =>
+        button(label, () => {
+          try {
+            action();
+          } catch (error) {
+            status.textContent = explain(error);
+          }
+          show();
+        });
+      item.append(
+        manage(heir === nodeId ? "引き継ぐ人" : "引き継ぐ人にする", () => {
+          room.setHeir(nodeId);
+          heir = nodeId;
+        }),
+        manage("退出させる", () => {
+          // 同じ回線の人は、自分も含めて、入り直せなくなる。
+          if (confirm(`${name || "名前不明"} を退出させます。同じ回線からは 1 時間入れません。`)) room.kick(nodeId);
+        }),
+      );
+    }
     return item;
   };
   const show = () => {
     const { members } = room;
     people.firstElementChild!.textContent = members.length ? `自分と ${members.length} 人` : "まだ自分だけ";
+    me.title = room.owner === room.nodeId ? "あなたが作成者です。押すと、名前を変えられます" : "名前を変える";
     people.lastElementChild!.replaceChildren(...members.map(row));
   };
   room.on("member-join", show);
   room.on("member-leave", show);
   room.on("member-rename", show);
+  room.on("owner-change", show);
   room.on("room-rename", showRoomName);
   room.on("reconnecting", () => (status.textContent = "再接続中…"));
   room.on("reconnected", () => (status.textContent = ""));

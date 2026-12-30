@@ -791,6 +791,29 @@ const tests = {
     for (const room of [made.room, hidden.room, b]) room.leave();
   },
 
+  async "API：public room の作成者が退出させ、引き継ぐ人を決められる"() {
+    const roomName = `管理 ${crypto.randomUUID()}`;
+    const options = (name) => ({ supernode: config.main, kind: "public", roomName, profile: { name, app: "org.example.t" } });
+    const [a, b, c] = [(await createRoom(options("A"))).room, (await createRoom(options("B"))).room, (await createRoom(options("C"))).room];
+    await until("互いに見える", () => [a, b, c].every((r) => r.members.length === 2));
+    check([a, b, c].every((r) => r.owner === a.nodeId), "作成者が違う");
+    const codeOfCall = (call) => { try { call(); return "成功"; } catch (e) { return e.code; } };
+    check(codeOfCall(() => b.kick(a.nodeId)) === "not-owner", "作成者でない人が使えた");
+    check(codeOfCall(() => a.kick(a.nodeId)) === "not-member", "自分を退出させた");
+    const closed = [];
+    b.on("closed", ({ reason }) => closed.push(reason));
+    a.kick(b.nodeId);
+    await until("退出させられる", () => closed.join() === "banned" && a.members.length === 1 && c.members.length === 1);
+    const d = (await createRoom(options("D"))).room;
+    await until("D が見える", () => a.members.length === 2 && d.members.length === 2);
+    const changes = [];
+    c.on("owner-change", ({ nodeId }) => changes.push(nodeId));
+    a.setHeir(d.nodeId);
+    a.leave();
+    await until("引き継ぐ", () => changes.join() === d.nodeId && d.owner === d.nodeId);
+    for (const room of [c, d]) room.leave();
+  },
+
   async "サンプルの左の欄：公開ルームを作り、一覧から選んで入り、切り替え、出る。別のスーパーノードの分は、参加者から伝わる"() {
     const name = `公園 ${crypto.randomUUID().slice(0, 8)}`;
     const lists = (c) => [...c.page.document.querySelectorAll("#rooms ul")];
@@ -828,6 +851,10 @@ const tests = {
     say(inner(b), "公園の話");
     await until("公開ルームで文字が届く", () => inner(a).querySelector("#log").textContent.includes("公園の話"));
     check(!a.text("#log").includes("公園の話"), "別のルームにも出た");
+    // 作成者の一覧にだけ、退出させるボタンが出る。
+    const kick = (c) => [...inner(c).querySelectorAll("header li button")].find((x) => x.textContent === "退出させる");
+    await until("作成者に出る", () => kick(a));
+    check(!kick(b) && inner(b).querySelector("header li").textContent.startsWith("★"), "作成者でない人にも出たか、作成者が分からない");
     lists(a)[0].querySelector("button").click();
     check(!inner(a), "最初のルームに戻らない");
 
@@ -854,6 +881,12 @@ const tests = {
     await until("読み込み直しても、両方に戻る", () => a.find("#rooms") && lists(a)[0].children.length === 2 && !lists(a)[0].textContent.includes("入る前"));
     [...lists(a)[0].children].find((li) => li.textContent.includes(name)).querySelector("button:last-child").click();
     await until("出る", () => lists(a)[0].children.length === 1 && lists(b)[0].textContent.includes("1 人"));
+    pick(b, 0, name).click();
+    pick(c, 0, name).click();
+    await until("一番長くいる人が引き継ぐ", () => kick(b));
+    b.page.document.querySelector("iframe.shown").contentWindow.confirm = () => true;
+    kick(b).click();
+    await until("退出させられたことが分かる", () => inner(c).querySelector("header [role=status]").textContent.includes("退出させられた"));
     room.leave();
     for (const chat of [a, b, c]) chat.frame.remove();
   },

@@ -52,7 +52,7 @@ export interface SignalContent {
   signature: string;
 }
 
-export type ErrorReason = "version" | "bad-request" | "denied" | "room-full" | "rate-limited" | "replaced" | "public-off";
+export type ErrorReason = "version" | "bad-request" | "denied" | "room-full" | "rate-limited" | "replaced" | "public-off" | "banned" | "closed";
 
 export type JoinMessage = {
   type: "join";
@@ -80,12 +80,18 @@ export type ClientMessage =
   | { type: "mic-request" }
   | { type: "mic-release" }
   | { type: "leave" }
+  /** public room の作成者だけ。退出させる。 */
+  | { type: "kick"; nodeId: string }
+  /** public room の作成者だけ。自分が抜けたときに、作成者を引き継ぐ人を決める。 */
+  | { type: "owner"; nodeId: string }
   /** public room の一覧。参加する前でも聞ける。 */
   | { type: "list" };
 
 export type ServerMessage =
   | { type: "hello"; version: number; challenge: string }
-  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment; listed?: boolean }
+  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment; listed?: boolean; owner?: string }
+  /** public room の作成者が替わった。 */
+  | { type: "owner"; nodeId: string }
   /** open は、public room を使えるか。 */
   | { type: "list"; open: boolean; rooms: ListedRoom[] }
   | ({ type: "topology" } & Assignment)
@@ -137,6 +143,9 @@ export function parseClientMessage(text: string): ClientMessage | null {
         : null;
     case "signal":
       return isBytes(m.to, ID_SIZE) && isSignal(m) ? (m as ClientMessage) : null;
+    case "kick":
+    case "owner":
+      return isBytes(m.nodeId, ID_SIZE) ? (m as ClientMessage) : null;
     case "turn-credentials":
     case "alive":
     case "mic-request":
@@ -161,7 +170,8 @@ export function parseServerMessage(text: string): ServerMessage | null {
         m.members.every(isMember) &&
         isTurn(m.turn) &&
         isAssignment(m.topology) &&
-        (m.listed === undefined || typeof m.listed === "boolean")
+        (m.listed === undefined || typeof m.listed === "boolean") &&
+        (m.owner === undefined || isBytes(m.owner, ID_SIZE))
         ? (m as ServerMessage)
         : null;
     case "list":
@@ -177,6 +187,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
     case "member-join":
       return isMember(m.member) ? (m as ServerMessage) : null;
     case "member-leave":
+    case "owner":
       return isBytes(m.nodeId, ID_SIZE) ? (m as ServerMessage) : null;
     case "signal":
       return isBytes(m.from, ID_SIZE) && isSignal(m) ? (m as ServerMessage) : null;
