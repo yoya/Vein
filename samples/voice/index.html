@@ -5,16 +5,17 @@
 <title>Vein 音声共有</title>
 <link rel="stylesheet" href="../common/common.css">
 <style>
-  main { flex: 1; overflow-y: auto; padding: 0.5rem; }
+  main { flex: 1; overflow-y: auto; padding: 0.75rem; }
   #people { margin: 0; padding: 0; list-style: none; }
-  #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; padding: 0.5rem; border-left: 0.4rem solid #8886; margin-bottom: 0.5rem; }
-  #people li.on { border-color: #28c; }
-  #people li.loud { border-color: #2a4; background: #2a42; }
+  #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; padding: 0.75rem 1rem; margin-bottom: 0.75rem; background: var(--card); border: 2px solid var(--line); border-radius: 1rem; transition: box-shadow 0.15s; }
+  #people li.on { border-color: var(--accent); }
+  #people li.loud { box-shadow: 0 0 0 0.3rem color-mix(in srgb, var(--accent) 40%, transparent); }
   #people b { flex: 1; min-width: 8rem; overflow-wrap: anywhere; }
-  #people span { color: #888; }
+  #people span { color: var(--quiet); }
+  #people li.on span { color: var(--accent); }
   #people label { display: flex; align-items: center; gap: 0.5rem; }
   #people input { width: 8rem; }
-  footer { padding: 0.5rem; border-top: 1px solid #8886; }
+  footer { padding: 0.75rem; background: var(--card); border-top: 1px solid var(--line); }
   #talk { width: 100%; padding: 1rem; }
 </style>
 <header></header>
@@ -22,6 +23,6 @@
   <p id="note" role="status"></p>
   <ul id="people"></ul>
 </main>
-<footer><button id="talk">話す</button></footer>
+<footer><button id="talk" class="main">話す</button></footer>
 <script type="module" src="voice.ts"></script>
 </html>

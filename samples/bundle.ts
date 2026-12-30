@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice"];
+const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice", "samples/board"];
 const LOCAL = '"ws://127.0.0.1:8787/"';
 
 /** 画面を配るときに付ける。ほかのサイトに埋め込まれて、知らずに「入る」を押させられるのも防ぐ。 */

@@ -44,7 +44,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       <h1></h1>
       <p></p>
       <label>名前 <input required maxlength="64" autocomplete="nickname"></label>
-      <button>入る</button>
+      <button class="main">入る</button>
       <p role="alert"></p>
     </form>`;
   document.body.append(dialog);
@@ -101,7 +101,14 @@ function showHeader(room: Room, invite: string): void {
       prompt("この URL を相手に渡してください", invite);
     }
   });
-  document.querySelector("header")!.replaceChildren(copy, people, status);
+  // 別のアプリからも、同じルームに入れる。
+  const others = document.createElement("nav");
+  for (const [label, folder] of [["チャット", "chat"], ["声", "voice"], ["白板", "board"]] as const) {
+    if (location.pathname.includes(`/${folder}/`)) continue;
+    const href = `../${folder}/${location.hash}`;
+    others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
+  }
+  document.querySelector("header")!.replaceChildren(copy, people, others, status);
 
   const blocked = new Set<string>();
   const row = ({ nodeId, name }: Member) => {

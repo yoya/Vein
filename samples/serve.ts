@@ -23,6 +23,6 @@ const config = await startPublic(values.config, async ({ url }) => {
     }
   };
 });
-for (const [name, folder] of [["チャット", "chat"], ["音声共有", "voice"]]) {
+for (const [name, folder] of [["チャット", "chat"], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
   console.log(`${name}: ${config.url.replace("wss:", "https:")}samples/${folder}/`);
 }

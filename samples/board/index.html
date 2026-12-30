@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Vein ホワイトボード</title>
+<link rel="stylesheet" href="../common/common.css">
+<style>
+  body { max-width: 72rem; }
+  #tools { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem; }
+  #tools input { appearance: none; width: 2.5rem; height: 2.5rem; margin: 0; border-radius: 50%; border: 0.3rem solid var(--back); background: var(--color); }
+  #tools input:checked { outline: 0.2rem solid var(--accent); }
+  #tools button { margin-left: auto; }
+  /* 指で描いても、画面が動かないようにする。 */
+  canvas { flex: none; width: min(100% - 1rem, 120dvh); aspect-ratio: 16 / 10; margin: 0 auto; border-radius: 1rem; box-shadow: 0 0.2rem 0.8rem #0002; background: #fff; touch-action: none; }
+  #text { width: fit-content; max-width: calc(100% - 1rem); margin: 0.75rem 0.5rem; padding: 0.5rem 0.9rem; overflow-wrap: anywhere; background: var(--card); border-radius: 1.1rem; }
+  #text:empty { display: none; }
+</style>
+<header></header>
+<div id="tools"><button>全部消す</button></div>
+<canvas width="1600" height="1000" aria-label="ホワイトボード"></canvas>
+<p id="text" role="log"></p>
+<script type="module" src="board.ts"></script>
+</html>
