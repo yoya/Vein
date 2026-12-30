@@ -113,14 +113,20 @@ room.on("message", ({ from, data, at, past }) => {
 ### 画像とファイルを送る
 
 ```ts
-room.on("file", async ({ from, name, size, isImage, blob }) => {
-  if (!isImage) return; // 中身は、blob() を呼ぶまで受け取らない
-  try {
-    const data = await blob({ onProgress: (ratio) => console.log(`${name} ${Math.round(ratio * 100)}%`) });
-    document.body.append(Object.assign(new Image(), { src: URL.createObjectURL(data), alt: name }));
-  } catch {
-    console.log(`${from.name} の ${name}（${size} バイト）を受け取れない`);
-  }
+room.on("file", ({ from, name, size, preview, blob }) => {
+  // 画像の小さなプレビューは、すぐ見せられる
+  if (preview) document.body.append(Object.assign(new Image(), { src: URL.createObjectURL(preview), alt: name }));
+  const get = document.createElement("button");
+  get.textContent = `${name}（${size} バイト）を受け取る`;
+  get.onclick = async () => { // 中身は、blob() を呼ぶまで受け取らない
+    try {
+      const data = await blob({ onProgress: (ratio) => console.log(`${name} ${Math.round(ratio * 100)}%`) });
+      get.replaceWith(Object.assign(document.createElement("a"), { href: URL.createObjectURL(data), download: name, textContent: name }));
+    } catch {
+      console.log(`${from.name} の ${name} を受け取れない`);
+    }
+  };
+  document.body.append(get);
 });
 
 await room.sendFile(file, {
@@ -276,7 +282,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ細かい動きを送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
-| `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
+| `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
 | `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
 | `mic.on`、`mic.waiting`、`mic.full` | 声を送っているか。話す順番（1 なら次、待っていなければ 0）。話している人がいっぱいか |
@@ -298,7 +304,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `member-rename` | `{ member, oldName }` | 誰かが名前を変えた。`member.name` は、もう新しい名前になっている |
 | `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
 | `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |
-| `file` | `{ from, name, mime, size, isImage, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
+| `file` | `{ from, name, mime, size, isImage, preview, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
 | `audio` | `{ from, stream }` | 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに、新しく起きる |
 | `speakers` | 参加者の配列 | マイクを入れている、自分以外の人が変わった |
 | `mic` | `{ on, waiting, full }` | 自分のマイクが入ったか、切れたか、話す順番か空きが変わった。マイクを抜かれたときにも切れる |
@@ -308,7 +314,11 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `security-error` | `{ nodeId, detail }` | なりすましや改ざんの疑いがある。その相手とは繋がない |
 | `closed` | `{ reason }` | 自動では戻れない理由で終わった。`leave()` では起きない |
 
-`file` の `blob({ onProgress }?)` を呼ぶと、中身を集めて `Blob` を返します。失敗したら、もう一度呼べます。`isImage` は、PNG・JPEG・WebP・GIF のとき `true` です。それ以外の `Blob` は、HTML などがアプリの権限で動かないよう、ただのデータ（`application/octet-stream`）として渡します。`mime` は相手の申告なので、信用しないでください。
+`file` の `blob({ onProgress, onlySender }?)` を呼ぶと、中身を集めて `Blob` を返します。失敗したら、もう一度呼べます。ふつうは、持っている人みんなから集め、集めた分をほかの人にも配ります。`onlySender` を `true` にすると、送った人からだけ受け取り、自分は配りません。送った人がルームを去るかページを読み込み直すと、受け取れなくなります。
+
+`preview` は、画像の小さなプレビュー（長い辺が 320 ピクセルまでの JPEG の `Blob`）です。画像でないか、作れなかったときは `undefined` です。過去の分としても届くので、送った人が去った後でも見せられます。プレビューが元の画像と同じ絵とは限りません。
+
+`isImage` は、PNG・JPEG・WebP・GIF のとき `true` です。それ以外の `Blob` は、HTML などがアプリの権限で動かないよう、ただのデータ（`application/octet-stream`）として渡します。`mime` は相手の申告なので、信用しないでください。
 
 ### エラー
 

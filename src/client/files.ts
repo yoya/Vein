@@ -69,6 +69,8 @@ interface Entry {
   /** 自分が送ったファイルで、相手がどこまで受け取ったか。 */
   onReceived: ((nodeId: string, ratio: number) => void) | undefined;
   download: Download | undefined;
+  /** この人からだけ受け取り、ほかの人には配らない。 */
+  only: string | undefined;
 }
 
 interface Receiving {
@@ -125,13 +127,15 @@ export class Files {
   /** 自分のファイルを配れるようにする。 */
   share(file: string, chunks: Bytes[], onReceived?: (nodeId: string, ratio: number) => void): void {
     const bytes = chunks.reduce((n, c) => n + c.length, 0);
-    this.#files.set(file, { chunks, bytes, partners: new Map(), onReceived, download: undefined });
+    this.#files.set(file, { chunks, bytes, partners: new Map(), onReceived, download: undefined, only: undefined });
     this.#bytes += bytes;
     this.#evict(file);
   }
 
-  /** 全部の断片を集める。 */
-  fetch(file: string, manifest: Manifest, sender: string, onProgress?: (ratio: number) => void): Promise<Bytes[]> {
+  /** 全部の断片を集める。onlySender なら、送信者からだけ受け取り、自分は持たない。 */
+  fetch(
+    file: string, manifest: Manifest, sender: string, onProgress?: (ratio: number) => void, onlySender = false,
+  ): Promise<Bytes[]> {
     const known = this.#files.get(file);
     if (known) return known.download?.promise ?? Promise.resolve(known.chunks as Bytes[]);
     const { promise, resolve, reject } = Promise.withResolvers<Bytes[]>();
@@ -149,7 +153,7 @@ export class Files {
       reject,
     };
     const chunks = manifest.chunks.map(() => undefined);
-    this.#files.set(file, { chunks, bytes: 0, partners: new Map(), onReceived: undefined, download });
+    this.#files.set(file, { chunks, bytes: 0, partners: new Map(), onReceived: undefined, download, only: onlySender ? sender : undefined });
     this.#activate();
     return promise;
   }
@@ -176,8 +180,9 @@ export class Files {
       if (!download?.active) continue;
       const partners = [...entry.partners.values()];
       const available = [...download.missing].every((c) => partners.some((p) => p.has(c)));
-      const lost = !available && !this.#options.isMember(download.sender) && !this.#options.hasOthers?.();
-      if (download.movedAt + (lost ? GIVE_UP_LOST : GIVE_UP) <= now) {
+      const present = this.#options.isMember(download.sender);
+      const lost = !available && !present && (entry.only !== undefined || !this.#options.hasOthers?.());
+      if ((lost && entry.only !== undefined) || download.movedAt + (lost ? GIVE_UP_LOST : GIVE_UP) <= now) {
         this.#fail(file, download);
       } else if (download.movedAt + SEEK_INTERVAL <= now && download.soughtAt + SEEK_INTERVAL <= now) {
         this.#seek(file, entry);
@@ -195,7 +200,7 @@ export class Files {
     const entry = this.#files.get(control.file);
     if (!neighbor) return;
     if (control.type === "want") {
-      const data = entry?.chunks[control.chunk];
+      const data = entry?.only === undefined ? entry?.chunks[control.chunk] : undefined;
       if (!data || neighbor.sending.length >= MAX_QUEUE) {
         neighbor.link.send("ctl", formatControl({ type: "none", file: control.file, chunk: control.chunk }));
         return;
@@ -204,7 +209,7 @@ export class Files {
       this.flush(from);
       return;
     }
-    if (!entry) return;
+    if (!entry || (entry.only ?? from) !== from) return;
     if (control.type === "none") {
       entry.partners.get(from)?.delete(control.chunk);
       const index = neighbor.receiving.findIndex((r) => r.file === control.file && r.chunk === control.chunk);
@@ -271,6 +276,7 @@ export class Files {
     if (download.missing.size === 0) {
       entry.download = undefined;
       download.resolve(entry.chunks as Bytes[]);
+      if (entry.only !== undefined) this.#drop(piece.file);
       this.#activate();
     }
   }
@@ -305,10 +311,13 @@ export class Files {
 
   #seek(file: string, entry: Entry): void {
     entry.download!.soughtAt = this.#now();
+    // ほかの隣から届くことはないので、待たずに送信者と繋ぐ。
+    if (entry.only !== undefined && !this.#neighbors.has(entry.only) && this.#options.isMember(entry.only)) this.#options.onStuck?.(entry.only);
     for (const nodeId of this.#neighbors.keys()) this.#tell(nodeId, "seek", file, entry);
   }
 
   #tell(nodeId: string, type: "seek" | "holds", file: string, entry: Entry): void {
+    if ((entry.only ?? nodeId) !== nodeId) return;
     const chunks = [...entry.chunks.keys()].filter((c) => entry.chunks[c]);
     this.#neighbors.get(nodeId)?.link.send("ctl", formatControl({ type, file, chunks }));
   }

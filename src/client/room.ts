@@ -1,7 +1,7 @@
 // アプリ向けの API。設計は docs/DESIGN.md の 9 章。
 
 import type { Bytes } from "../protocol/bytes.ts";
-import { toBase64Url, utf8 } from "../protocol/bytes.ts";
+import { fromBase64Url, toBase64Url, utf8 } from "../protocol/bytes.ts";
 import { Format, isTypeName } from "../protocol/envelope.ts";
 import type { Content } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
@@ -22,6 +22,7 @@ import { createRoomKey, isDisplayName, normalizeName, openPrivateRoom } from "..
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
+import { makePreview } from "./preview.ts";
 import { RelayVoice } from "./relay-voice.ts";
 import { Voice } from "./voice.ts";
 import type { MicState } from "./voice.ts";
@@ -91,14 +92,18 @@ export interface IncomingFile {
   size: number;
   /** 画面に出してよい形式の画像か。 */
   isImage: boolean;
+  /** 画像の小さなプレビュー。中身を受け取らなくても、すぐ見せられる。 */
+  preview: Blob | undefined;
   /** Incoming と同じ。past のときは、中身を持っている人がもういないことがある。 */
   at: Date;
   past: boolean;
   /**
    * 中身を集める。呼ぶまでは何も受け取らない。
    * 画像以外の Blob の type は application/octet-stream になる。HTML などが、アプリの権限で動くのを防ぐため。
+   * ふつうは、持っている人みんなから集め、集めた分をほかの人にも配る。
+   * onlySender なら、送った人からだけ受け取り、配らない。送った人がルームにいなければ、受け取れない。
    */
-  blob(options?: { onProgress?: (ratio: number) => void }): Promise<Blob>;
+  blob(options?: { onProgress?: (ratio: number) => void; onlySender?: boolean }): Promise<Blob>;
 }
 
 export interface SendFileOptions {
@@ -301,12 +306,14 @@ export class Room {
     for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
       chunks.push(new Uint8Array(await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer()));
     }
+    const preview = IMAGE_TYPES.has(file.type) ? await makePreview(file) : undefined;
     const manifest: Manifest = {
       name: shown,
       mime: isMime(file.type) ? file.type : "application/octet-stream",
       size: file.size,
       chunks: await Promise.all(chunks.map(hashChunk)),
       salt: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+      ...(preview && { preview: toBase64Url(preview) }),
     };
     const body = utf8(JSON.stringify(manifest));
     const id = await fileId(body);
@@ -545,13 +552,13 @@ export class Room {
   #showFile(from: Member, content: Content, { at, past, direct = false }: Arrival & { direct?: boolean }): void {
     const manifest = readManifest(decode(content));
     if (!manifest) return;
-    const { name, mime, size } = manifest;
+    const { name, mime, size, preview } = manifest;
     const isImage = IMAGE_TYPES.has(mime);
-    const fetch = async (onProgress?: (ratio: number) => void) => {
+    const fetch = async (onProgress?: (ratio: number) => void, onlySender?: boolean) => {
       const id = await fileId(content.body);
       if (this.#left) throw new VeinError("left", "ルームを離れた後");
       const report = (ratio: number) => this.#guard("onProgress", () => onProgress?.(ratio));
-      const chunks = await this.#files.fetch(id, manifest, from.nodeId, report);
+      const chunks = await this.#files.fetch(id, manifest, from.nodeId, report, onlySender);
       return new Blob(chunks, { type: isImage ? mime : "application/octet-stream" });
     };
     let result: Promise<Blob> | undefined;
@@ -562,10 +569,11 @@ export class Room {
       mime,
       size,
       isImage,
+      preview: preview === undefined ? undefined : new Blob([fromBase64Url(preview)!], { type: "image/jpeg" }),
       at,
       past,
-      blob: ({ onProgress } = {}) => {
-        result ??= fetch(onProgress);
+      blob: ({ onProgress, onlySender } = {}) => {
+        result ??= fetch(onProgress, onlySender);
         result.catch(() => (result = undefined)); // 失敗したら、もう一度試せる。
         return result;
       },

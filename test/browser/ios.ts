@@ -167,8 +167,8 @@ async function test(supernode: Supernode): Promise<void> {
         canvas.getContext("2d").fillRect(0, 0, 100, 100);
         const files = new DataTransfer();
         files.items.add(new File([await new Promise((r) => canvas.toBlob(r))], "${from.name}.png", { type: "image/png" }));
-        t.find("[name=image]").files = files.files;
-        t.find("[name=image]").dispatchEvent(new Event("change"));
+        t.find("[name=file]").files = files.files;
+        t.find("[name=file]").dispatchEvent(new Event("change"));
       })()`);
       await to.until("画像が届く", `t.find("#log img[alt='${from.name}.png']")?.naturalWidth === 320`);
     }

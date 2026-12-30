@@ -1,10 +1,10 @@
-// 文字と画像のチャット。
+// 文字とファイルのチャット。
 
 import { button, enterRoom, explain } from "../common/enter.ts";
 
 const log = document.querySelector("#log")!;
 const compose = document.querySelector<HTMLFormElement>("#compose")!;
-const { attach, image, text } = compose.elements as unknown as Record<"attach" | "image" | "text", HTMLInputElement>;
+const { attach, file: picker, text } = compose.elements as unknown as Record<"attach" | "file" | "text", HTMLInputElement>;
 
 const room = await enterRoom("org.example.chat");
 
@@ -25,16 +25,32 @@ compose.onsubmit = async (event) => {
   }
 };
 
-// ---- 画像 ----
+// ---- ファイル ----
+// すぐに届くのは、名前と大きさと、画像の小さなプレビューだけ。
+// 中身は送った人が持っていて、受け取る人が求めたら直接渡す。
 
-attach.onclick = () => image.click();
+/** 送り受けする種類。開くと動くもの（実行ファイル、スクリプト、HTML、SVG など）は扱わない。 */
+const KINDS = [
+  "png jpg jpeg webp gif", // 画像
+  "txt md csv tsv json log yaml yml srt vtt", // テキスト
+  "mp3 m4a aac wav ogg opus flac mid mp4 m4v mov webm mkv avi", // 音声と動画
+  "zip 7z rar tar gz tgz bz2 xz zst lzh", // アーカイブ
+].join(" ").split(" ");
+const isAllowed = (name: string) => name.includes(".") && KINDS.includes(name.split(".").pop()!.toLowerCase());
 
-image.onchange = async () => {
-  const file = image.files![0]!;
-  image.value = ""; // 同じ画像を続けて選べるようにする。
+picker.accept = KINDS.map((kind) => `.${kind}`).join();
+attach.onclick = () => picker.click();
+
+picker.onchange = async () => {
+  const file = picker.files![0]!;
+  picker.value = ""; // 同じファイルを続けて選べるようにする。
   const post = addPost("自分", "", "mine");
   const progress = document.createElement("small");
-  post.append(picture(file, file.name), progress);
+  post.append(file.type.startsWith("image/") ? picture(file, file.name) : `${file.name} `, progress);
+  if (!isAllowed(file.name)) {
+    progress.textContent = "この種類は送れません。画像・テキスト・音声・動画・アーカイブだけです";
+    return;
+  }
   const received = new Map<string, number>();
   try {
     await room.sendFile(file, {
@@ -44,7 +60,7 @@ image.onchange = async () => {
         progress.textContent = ratio < 1 ? `送信中 ${percent(ratio)}` : `${done} 人に届きました`;
       },
     });
-    if (room.members.length === 0) progress.textContent = "まだ自分だけです。後から来た人に届きます";
+    progress.textContent = "求められたら渡します。このページは開いておいてください";
   } catch (error) {
     progress.textContent = explain(error);
   }
@@ -52,18 +68,30 @@ image.onchange = async () => {
 
 room.on("file", (file) => {
   const post = addPost(file.from.name, "", "", file.at);
+  if (!isAllowed(file.name)) {
+    post.textContent = `${file.name}：この種類のファイルは受け取れません`;
+    return;
+  }
+  const thumbnail = file.preview && picture(file.preview, file.name);
+  const label = thumbnail ? "" : `${file.name} `; // 絵が見えていれば、名前は出さない。
+  const state = document.createElement("small");
   const receive = async () => {
     try {
-      const blob = await file.blob({ onProgress: (ratio) => (post.textContent = `${file.name} 受信中 ${percent(ratio)}`) });
-      post.replaceChildren(file.isImage ? picture(blob, file.name) : saveLink(blob, file.name));
+      const blob = await file.blob({
+        onlySender: true,
+        onProgress: (ratio) => (state.textContent = `${label}受信中 ${percent(ratio)}`),
+      });
+      if (thumbnail && file.isImage) thumbnail.src = URL.createObjectURL(blob);
+      const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: file.name, textContent: "もう一度保存" });
+      state.replaceChildren(label, link);
+      link.click(); // 続けて、そのまま保存する。
     } catch (error) {
-      post.textContent = `${file.name}：${explain(error)} `;
-      post.append(button("もう一度", receive));
+      state.textContent = `${label}${explain(error)} `;
+      state.append(button("もう一度ダウンロード", receive));
     }
   };
-  // 過去の画像は、一度にたくさん届くことがあるので、選んでもらう。
-  if (file.isImage && !file.past) receive();
-  else post.append(`${file.name} `, button(`受け取る（${Math.ceil(file.size / 1000)} KB）`, receive));
+  state.append(label, button(`ダウンロード（${Math.ceil(file.size / 1000)} KB）`, receive));
+  post.append(...(thumbnail ? [thumbnail] : []), state);
 });
 
 // ---- 出入り ----
@@ -99,10 +127,6 @@ function addPost(name: string, content: string, kind = "", at = new Date()): HTM
 
 function picture(blob: Blob, name: string): HTMLImageElement {
   return Object.assign(new Image(), { src: URL.createObjectURL(blob), alt: name });
-}
-
-function saveLink(blob: Blob, name: string): HTMLAnchorElement {
-  return Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name, textContent: `${name} を保存` });
 }
 
 function percent(ratio: number): string {

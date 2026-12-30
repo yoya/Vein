@@ -8,6 +8,8 @@ export const CHUNK_SIZE = 256 * 1024;
 export const MAX_FILE_SIZE = 20 * 1024 * 1024;
 export const MAX_CHUNKS = MAX_FILE_SIZE / CHUNK_SIZE;
 export const MAX_FILE_NAME = 200;
+/** プレビューの上限。いちばん長い目録に入れても、1 通（16 KB）に収まる。 */
+export const MAX_PREVIEW = 7000;
 const FILE_ID_SIZE = 16;
 const HEADER_SIZE = FILE_ID_SIZE + 2 + 4;
 /** 1 回に送る中身。頭と合わせて 16 KB にする。 */
@@ -21,6 +23,8 @@ export interface Manifest {
   chunks: string[];
   /** 乱数。目録を受け取っていない人が、中身の見当を付けて持ち主を探れないようにする。 */
   salt: string;
+  /** 画像の小さなプレビュー（JPEG）。中身を受け取る前に見せる。 */
+  preview?: string;
 }
 
 export function isMime(mime: string): boolean {
@@ -30,13 +34,20 @@ export function isMime(mime: string): boolean {
 /** 正しくなければ null。 */
 export function readManifest(data: unknown): Manifest | null {
   if (typeof data !== "object" || data === null) return null;
-  const { name, mime, size, chunks, salt } = data as Record<string, unknown>;
+  const { name, mime, size, chunks, salt, preview } = data as Record<string, unknown>;
   if (typeof name !== "string" || !isDisplayName(name, MAX_FILE_NAME)) return null;
   if (typeof mime !== "string" || !isMime(mime)) return null;
   if (!Number.isInteger(size) || (size as number) < 1 || (size as number) > MAX_FILE_SIZE) return null;
   if (!Array.isArray(chunks) || chunks.length !== Math.ceil((size as number) / CHUNK_SIZE)) return null;
   if (!chunks.every((c) => isBytes(c, 32)) || !isBytes(salt, 16)) return null;
-  return { name, mime, size: size as number, chunks, salt: salt as string };
+  if (preview !== undefined && !isPreview(preview)) return null;
+  return { name, mime, size: size as number, chunks, salt: salt as string, ...(preview !== undefined && { preview }) };
+}
+
+function isPreview(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > Math.ceil((MAX_PREVIEW * 4) / 3)) return false;
+  const bytes = fromBase64Url(value);
+  return bytes?.[0] === 0xff && bytes[1] === 0xd8; // JPEG の始まり
 }
 
 export function chunkSize(size: number, chunk: number): number {

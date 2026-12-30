@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { parseControl } from "../../src/client/control.ts";
 import type { FileControl } from "../../src/client/control.ts";
 import { Files } from "../../src/client/files.ts";
-import { utf8 } from "../../src/protocol/bytes.ts";
+import { toBase64Url, utf8 } from "../../src/protocol/bytes.ts";
 import type { Bytes } from "../../src/protocol/bytes.ts";
-import { CHUNK_SIZE, MAX_FILE_SIZE, fileId, hashChunk, readManifest } from "../../src/protocol/file.ts";
+import { Format, MAX_ENVELOPE_SIZE, sealedSize } from "../../src/protocol/envelope.ts";
+import { CHUNK_SIZE, MAX_CHUNKS, MAX_FILE_NAME, MAX_FILE_SIZE, MAX_PREVIEW, fileId, hashChunk, readManifest } from "../../src/protocol/file.ts";
 import type { Manifest } from "../../src/protocol/file.ts";
 import { Net } from "./net.ts";
 
@@ -41,6 +42,11 @@ class Swarm {
       files: new Files({
         isMember: (id) => peers.some((p) => p.id === id),
         onViolation: (id) => void peer.violations.push(id),
+        // 直接の接続を足すには、少し時間がかかる。
+        onStuck: (sender) => net.after(500, () => {
+          const to = peers.find((p) => p.id === sender);
+          if (to && !this.#cables.has([peer.id, sender].sort().join())) this.link(peer, to);
+        }),
         now: () => net.now, random: net.random, ...(keepBytes && { keepBytes }),
       }),
     };
@@ -225,6 +231,39 @@ test("残りを持つ人がいなければ、いつまでも待たずに失敗�
   assert.ok(again.at);
 });
 
+test("送った人からだけ受け取るとき：ほかの人が持っていても使わず、配りもせず、送った人が去ればすぐ失敗する", async () => {
+  const swarm = new Swarm(1);
+  const [a, b, c, d] = [swarm.add(), swarm.add(), swarm.add(), swarm.add()];
+  // d は a と繋がっていない。
+  for (const [x, y] of [[a, b], [a, c], [b, c], [b, d], [c, d]] as const) swarm.link(x, y);
+  const only = (peer: Peer, { id, manifest }: Sample) => {
+    const result: { size?: number; code?: string } = {};
+    peer.files.fetch(id, manifest, a.id, undefined, true).then(
+      (got) => (result.size = got.reduce((n, x) => n + x.length, 0)),
+      (e) => (result.code = e.code),
+    );
+    return result;
+  };
+  const file = await sample(MB);
+  a.files.share(file.id, file.chunks);
+  // b は、ふつうに受け取って持っている。
+  const shared = fetch(swarm, b, file, a);
+  await swarm.net.run(5000);
+  assert.ok(shared.at);
+  const before = b.sent;
+  const results = [only(c, file), only(d, file)];
+  await swarm.net.run(10_000);
+  assert.deepEqual(results.map((r) => r.size), [MB, MB]);
+  assert.deepEqual([b.sent - before, c.sent, d.sent], [0, 0, 0], "送った人以外が渡した");
+  assert.deepEqual(swarm.peers.flatMap((p) => p.violations), []);
+
+  // 受け取り終わった人は、もう持っていない。送った人が去れば、b が持っていても受け取れない。
+  swarm.leave(a);
+  const late = only(c, file);
+  await swarm.net.run(2000);
+  assert.equal(late.code, "file-lost");
+});
+
 test("目録を知らない人には、断片もその有無も分からない", async () => {
   const swarm = full(1, 3);
   const [a, b, c] = swarm.peers as [Peer, Peer, Peer];
@@ -269,6 +308,12 @@ test("壊れた断片と、頼んでいない断片を受け取っても乱れ�
   ]) assert.equal(parseControl(bad), "malformed");
 });
 
+function jpeg(size: number): Bytes {
+  const bytes = new Uint8Array(size);
+  bytes.set([0xff, 0xd8]);
+  return bytes;
+}
+
 test("目録は、項目を 1 つでも誤ると拒否する", async () => {
   const { manifest } = await sample(CHUNK_SIZE + 1);
   assert.deepEqual(readManifest({ ...manifest, extra: 1 }), manifest);
@@ -276,8 +321,19 @@ test("目録は、項目を 1 つでも誤ると拒否する", async () => {
     { name: "" }, { name: "a\nb" }, { name: "exe\u202egnp.x" }, { name: "x".repeat(201) }, { name: 1 },
     { mime: "" }, { mime: "text" }, { mime: "text/html; a=b" }, { mime: "TEXT/HTML" },
     { size: 0 }, { size: 1.5 }, { size: CHUNK_SIZE }, { size: MAX_FILE_SIZE + 1 }, { size: "1" },
+    { preview: "" }, { preview: 1 }, { preview: null }, { preview: toBase64Url(utf8("<svg>")) },
+    { preview: toBase64Url(jpeg(MAX_PREVIEW + 1)) },
     { chunks: [] }, { chunks: [manifest.chunks[0], "x"] }, { chunks: "ab" }, { salt: "" }, { salt: undefined },
   ];
   for (const w of wrong) assert.equal(readManifest({ ...manifest, ...w }), null, JSON.stringify(w));
   for (const w of [null, 1, "x", []]) assert.equal(readManifest(w), null);
+
+  // いちばん長い目録でも、1 通に収まる。
+  const largest = {
+    ...manifest, name: "😀".repeat(MAX_FILE_NAME), mime: `a/${"x".repeat(98)}`, size: MAX_FILE_SIZE,
+    chunks: Array(MAX_CHUNKS).fill(manifest.chunks[0]), preview: toBase64Url(jpeg(MAX_PREVIEW)),
+  };
+  assert.deepEqual(readManifest(largest), largest);
+  const size = sealedSize({ type: "vein.file", typeVersion: 1, format: Format.Json, body: utf8(JSON.stringify(largest)) });
+  assert.ok(size <= MAX_ENVELOPE_SIZE, `${size}`);
 });

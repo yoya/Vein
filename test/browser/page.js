@@ -186,6 +186,9 @@ async function openFrame(url) {
 }
 async function openChat(name, hash = "", page = `/samples/chat/?supernode=${encodeURIComponent(config.main)}&`) {
   const chat = await openFrame(`${page}name=${name}${hash}`);
+  // 試験では、ファイルを本当には保存しない。
+  chat.saved = [];
+  chat.page.HTMLAnchorElement.prototype.click = function () { chat.saved.push(this.download); };
   await until("名前の欄が出る", () => chat.find("dialog[open]"));
   return chat;
 }
@@ -689,13 +692,19 @@ const tests = {
     await until("文字が届く", () => b.text("#log").includes("<i>こんにちは</i>"));
     check(!b.find("#log i"), "届いた文字を HTML として扱った");
 
-    const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 200 });
+    const canvas = Object.assign(document.createElement("canvas"), { width: 1200, height: 800 });
     canvas.getContext("2d").fillRect(0, 0, 100, 100);
     const files = new DataTransfer();
     files.items.add(new File([await new Promise((resolve) => canvas.toBlob(resolve))], "絵.png", { type: "image/png" }));
-    b.find("[name=image]").files = files.files;
-    b.find("[name=image]").dispatchEvent(new Event("change"));
-    await until("画像が届く", () => a.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    b.find("[name=file]").files = files.files;
+    b.find("[name=file]").dispatchEvent(new Event("change"));
+    await until("プレビューがすぐ届く", () => a.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    await sleep(500);
+    check(!b.text("#log").includes("人に届きました"), "求められる前に、元の画像を渡した");
+    check(!a.text("#log").includes("絵.png"), "サムネールがあるのに、名前を出した");
+    a.find("#log small button").click();
+    await until("求めると、元の画像が届く", () => a.find("#log img[alt='絵.png']")?.naturalWidth === 1200);
+    await until("続けて保存する", () => a.saved.join() === "絵.png" && a.text("#log small") === "もう一度保存");
     await until("届いたことが分かる", () => b.text("#log").includes("1 人に届きました"));
 
     b.find("header li button").click();
@@ -715,9 +724,11 @@ const tests = {
     const seen = b.text("#log");
     check(seen.split("こんにちは").length === 2, "重複した");
     check(seen.indexOf("こんにちは") < seen.indexOf("Alice がいます"), "前の文字が、入った知らせより後に出た");
-    // 自分が送った画像も、前の自分からのものとして受け取り直せる。
-    b.find("#log button").click();
-    await until("前の画像も戻る", () => b.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    // 元の画像は、読み込み直した人しか持っていなかった。プレビューだけが残る。
+    await until("前の画像のプレビューも戻る", () => b.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    b.find("#log small button").click();
+    await until("元の画像は受け取れないと分かる", () => b.text("#log").includes("持っている人がいなくなりました"));
+    check(b.find("#log img[alt='絵.png']"), "失敗したら、プレビューも消えた");
     // 名前を変える。
     const rename = (name) => {
       b.find("dialog input").value = name;
@@ -748,6 +759,59 @@ const tests = {
     check(first.find("dialog"), "確かめる前に入った");
     first.frame.remove();
     check(a.find("header").scrollWidth <= 400 && a.find("#compose").scrollWidth <= 400, "横にはみ出した");
+    for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "サンプルのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
+    const { rooms: [sender], invite } = await openRooms(["送る人"]);
+    const hash = invite.slice(invite.indexOf("#"));
+    const a = await openChat("Ann", hash, "/samples/chat/?");
+    await enter(a);
+    const b = await openChat("Ben", hash, "/samples/chat/?");
+    await enter(b);
+    await until("互いに見える", () => sender.members.length === 2 && b.text("summary") === "自分と 2 人");
+    const button = (chat, word) => [...chat.frame.contentDocument.querySelectorAll("#log button")].find((x) => x.innerText.includes(word));
+
+    const zip = new File([noise(900_000)], "資料.zip", { type: "text/html" });
+    const progress = [];
+    await sender.sendFile(zip, { onProgress: ({ ratio }) => progress.push(ratio) });
+    await until("知らせが届く", () => button(a, "ダウンロード") && button(b, "ダウンロード"));
+    await sleep(1000);
+    check(!progress.length, "求められる前に渡した");
+    button(a, "ダウンロード").click();
+    await until("受け取る", () => a.find("#log a[download='資料.zip']"));
+    check(a.saved.join() === "資料.zip", "続けて保存しない");
+    await until("渡したことが分かる", () => progress.at(-1) === 1);
+    check(!b.find("#log a"), "求めていない人に渡した");
+    const saved = await (await a.page.fetch(a.find("#log a[download]").href)).blob();
+    check(await digest(saved) === await digest(zip), "中身が違う");
+    check(saved.type === "application/octet-stream", `種類の申告を信じた: ${saved.type}`);
+
+    sender.leave();
+    await until("送った人が去る", () => b.text("summary") === "自分と 1 人");
+    button(b, "ダウンロード").click();
+    await until("ほかの人からは届かない", () => b.text("#log").includes("資料.zip 持っている人がいなくなりました"));
+
+    const pick = (chat, name) => {
+      const files = new DataTransfer();
+      files.items.add(new File(["中身"], name));
+      chat.find("[name=file]").files = files.files;
+      chat.find("[name=file]").dispatchEvent(new Event("change"));
+    };
+    for (const name of ["動く.exe", "メモ.txt.sh", "名前だけ", "頁.html"]) {
+      const before = b.text("#log");
+      pick(a, name);
+      await until("断る", () => a.text("#log li:last-child").includes("この種類は送れません"));
+      check(a.text("#log li:last-child").includes(name) && b.text("#log") === before, `${name} を送った`);
+    }
+    pick(a, "メモ.TXT");
+    await until("テキストは届く", () => b.text("#log li:last-child").includes("メモ.TXT") && button(b, "ダウンロード"));
+    // 別のアプリは、何でも送ってくる。
+    const other = await joinRoom(invite, { profile: { name: "別のアプリ", app: "org.example.other" } });
+    all.push(other);
+    await until("入る", () => other.members.length === 2);
+    await other.sendFile(new File(["中身"], "罠.exe", { type: "image/png" }));
+    await until("受け取れないと分かる", () => b.text("#log").includes("罠.exe：この種類のファイルは受け取れません"));
     for (const c of [a, b]) c.frame.remove();
   },
 
