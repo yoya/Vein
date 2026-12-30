@@ -285,7 +285,8 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
 | `roomName` | 画面に出すルーム名。まだなければ `undefined` |
 | `setRoomName(name)` | ルーム名を変える。参加者なら誰でも変えられ、`room-rename` で全員に伝わる。消すことはできない |
-| `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける |
+| `sendFile(blob, { to, name, onProgress }?)` | ファイルを知らせる。画像なら、小さなプレビューも作って一緒に送る。相手が受け取り始めてから中身を送るので、送り終わるまでページを開いておく。`name` は `File` なら省ける。終わると、`removeFile` に使う ID を返す |
+| `removeFile(id)` | 自分が送ったファイルを消す。相手には `file-remove` で伝わる |
 | `mic.request({ track }?)` | 話し始める。マイクを開き、許可されて送り始めたら終わる。11 人以上のルームでは、順番が来るまで待つ。`track` を渡すと、マイクの代わりにその音声を送る |
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
 | `mic.on`、`mic.waiting`、`mic.full` | 声を送っているか。話す順番（1 なら次、待っていなければ 0）。話している人がいっぱいか |
@@ -308,7 +309,8 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `room-rename` | `{ name }` | ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる |
 | `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
 | `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |
-| `file` | `{ from, name, mime, size, isImage, preview, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
+| `file` | `{ id, from, name, mime, size, isImage, preview, direct, at, past, blob }` | `sendFile` で送られた。`past` のときは、中身を持っている人がもういないことがある |
+| `file-remove` | `{ id }` | 送った人が、ファイルを消した。`id` は `file` で渡したもの。画面に出しているプレビューや画像を消す |
 | `audio` | `{ from, stream }` | 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに、新しく起きる |
 | `speakers` | 参加者の配列 | マイクを入れている、自分以外の人が変わった |
 | `mic` | `{ on, waiting, full }` | 自分のマイクが入ったか、切れたか、話す順番か空きが変わった。マイクを抜かれたときにも切れる |
@@ -321,6 +323,8 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 `file` の `blob({ onProgress, onlySender }?)` を呼ぶと、中身を集めて `Blob` を返します。失敗したら、もう一度呼べます。ふつうは、持っている人みんなから集め、集めた分をほかの人にも配ります。`onlySender` を `true` にすると、送った人からだけ受け取り、自分は配りません。送った人がルームを去るかページを読み込み直すと、受け取れなくなります。
 
 `preview` は、画像の小さなプレビュー（長い辺が 320 ピクセルまでの JPEG の `Blob`）です。画像でないか、作れなかったときは `undefined` です。過去の分としても届くので、送った人が去った後でも見せられます。プレビューが元の画像と同じ絵とは限りません。
+
+`removeFile` で消すと、プレビューも中身も、後から来た人には届かなくなります。集めている途中の `blob()` は `file-removed` で失敗します。ただし、相手がすでに受け取った中身と保存したものは消せず、前の版の Vein を使う相手にも効きません。ルームに入り直すと別の ID になるので、入り直す前に送ったものも消せません。
 
 `isImage` は、PNG・JPEG・WebP・GIF のとき `true` です。それ以外の `Blob` は、HTML などがアプリの権限で動かないよう、ただのデータ（`application/octet-stream`）として渡します。`mime` は相手の申告なので、信用しないでください。
 
@@ -343,6 +347,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `not-member` | `to` の相手がルームにいない |
 | `member-left` | 届いたことを確かめる前に、`to` の相手が去った |
 | `file-lost` | ファイルの残りを持つ人がいなくなった |
+| `file-removed` | 送った人がファイルを消した |
 | `busy` | 1 人宛ての送信待ちが多すぎる |
 | `mic-denied` | マイクの使用を断られた |
 | `mic-unavailable` | マイクがない、ほかのアプリが使っている、HTTPS でも `localhost` でもないページ |

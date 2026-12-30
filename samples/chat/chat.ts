@@ -53,7 +53,7 @@ picker.onchange = async () => {
   }
   const received = new Map<string, number>();
   try {
-    await room.sendFile(file, {
+    const id = await room.sendFile(file, {
       onProgress: ({ nodeId, ratio }) => {
         received.set(nodeId, ratio);
         const done = [...received.values()].filter((r) => r === 1).length;
@@ -61,13 +61,27 @@ picker.onchange = async () => {
       },
     });
     progress.textContent = "求められたら渡します。このページは開いておいてください";
+    const remove = button("消す", async () => {
+      try {
+        await room.removeFile(id);
+        post.textContent = "ファイルを消しました";
+      } catch (error) {
+        remove.replaceWith(explain(error));
+      }
+    });
+    post.append(" ", remove);
   } catch (error) {
     progress.textContent = explain(error);
   }
 };
 
+/** 届いたファイルの表示。送った人が消したら、消す。 */
+const shown = new Map<string, HTMLElement>();
+room.on("file-remove", ({ id }) => shown.get(id)?.replaceChildren("送った人がファイルを消しました"));
+
 room.on("file", (file) => {
   const post = addPost(file.from.name, "", "", file.at);
+  shown.set(file.id, post);
   if (!isAllowed(file.name)) {
     post.textContent = `${file.name}：この種類のファイルは受け取れません`;
     return;

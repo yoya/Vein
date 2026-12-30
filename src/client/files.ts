@@ -159,6 +159,13 @@ export class Files {
     return promise;
   }
 
+  /** 送った人が消した。集めるのをやめ、配らない。 */
+  remove(file: string): void {
+    const entry = this.#files.get(file);
+    if (entry?.download) this.#fail(file, entry.download, new VeinError("file-removed", "送った人がファイルを消した"));
+    else if (entry) this.#drop(file);
+  }
+
   stop(): void {
     for (const { download } of this.#files.values()) download?.reject(new VeinError("left", "ルームを離れた"));
     this.#files.clear();
@@ -358,12 +365,12 @@ export class Files {
     }
   }
 
-  #fail(file: string, download: Download): void {
+  #fail(file: string, download: Download, error = new VeinError("file-lost", "ファイルの残りを持っている人がいない")): void {
     for (const neighbor of this.#neighbors.values()) {
       neighbor.receiving = neighbor.receiving.filter((r) => r.file !== file);
     }
     this.#drop(file);
-    download.reject(new VeinError("file-lost", "ファイルの残りを持っている人がいない"));
+    download.reject(error);
     this.#activate();
   }
 

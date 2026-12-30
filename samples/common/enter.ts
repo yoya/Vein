@@ -18,6 +18,7 @@ const REASONS: Partial<Record<VeinError["code"], string>> = {
   "invalid-data": "使えない文字が含まれているか、長すぎます",
   "too-large": "大きすぎます（20 MB まで）",
   "file-lost": "持っている人がいなくなりました",
+  "file-removed": "送った人が消しました",
   "mic-denied": "マイクの使用が許可されていません。ブラウザの設定で許可してください",
   "mic-unavailable": "マイクを使えません。繋がっているか、ほかのアプリが使っていないか確かめてください",
   busy: "送信待ちが多すぎます。少し待ってください",

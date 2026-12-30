@@ -23,6 +23,8 @@ interface Kept {
   items: Map<number, { bytes: Bytes; at: number }>;
   /** ここまでの連番は、捨てたので、もう受け取らない。 */
   dropped: number;
+  /** それより後で、本人が消したもの。もう受け取らず、渡さない。 */
+  removed: Set<number>;
 }
 
 export class History {
@@ -35,19 +37,27 @@ export class History {
 
   has(nodeId: string, seq: number): boolean {
     const kept = this.#kept.get(nodeId);
-    return kept !== undefined && (seq <= kept.dropped || kept.items.has(seq));
+    return kept !== undefined && (seq <= kept.dropped || kept.items.has(seq) || kept.removed.has(seq));
   }
 
   /** 初めてのものなら true。 */
   add(nodeId: string, publicKey: Bytes, seq: number, bytes: Bytes, at: number): boolean {
     if (this.has(nodeId, seq)) return false;
     let kept = this.#kept.get(nodeId);
-    if (!kept) this.#kept.set(nodeId, (kept = { author: { publicKey, profile: undefined }, items: new Map(), dropped: 0 }));
+    if (!kept) this.#kept.set(nodeId, (kept = { author: { publicKey, profile: undefined }, items: new Map(), dropped: 0, removed: new Set() }));
     kept.items.set(seq, { bytes, at });
     this.#count++;
     if (kept.items.size > MAX_PER_AUTHOR) this.#drop(kept);
     else if (this.#count > MAX_PAST) this.#drop(this.#oldest()!.kept);
     return true;
+  }
+
+  /** 本人が消した。まだ受け取っていなくても、これから受け取らない。 */
+  remove(nodeId: string, seq: number): void {
+    const kept = this.#kept.get(nodeId);
+    if (!kept || seq <= kept.dropped) return;
+    if (kept.items.delete(seq)) this.#count--;
+    kept.removed.add(seq);
   }
 
   setProfile(nodeId: string, profile: Bytes): void {
@@ -64,9 +74,9 @@ export class History {
   /** 持っていないものを頼む。いっぱいなら、今あるものより新しいものだけでよい。 */
   want(now: number): PastWant {
     const have: Map<string, Ranges> = new Map();
-    for (const [nodeId, { items, dropped }] of this.#kept) {
+    for (const [nodeId, { items, dropped, removed }] of this.#kept) {
       const ranges: Ranges = dropped > 0 ? [1, dropped] : [];
-      for (const seq of [...items.keys()].sort((a, b) => a - b)) {
+      for (const seq of [...items.keys(), ...removed].sort((a, b) => a - b)) {
         if (ranges.length > 0 && seq === ranges.at(-1)! + 1) ranges[ranges.length - 1] = seq;
         else ranges.push(seq, seq);
       }
@@ -117,6 +127,7 @@ export class History {
     const seq = Math.min(...kept.items.keys());
     kept.items.delete(seq);
     kept.dropped = Math.max(kept.dropped, seq);
+    for (const old of kept.removed) if (old <= kept.dropped) kept.removed.delete(old);
     this.#count--;
   }
 }

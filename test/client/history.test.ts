@@ -154,6 +154,31 @@ test("たくさん残っていても、分けて全部届く", async () => {
 const KEY = new Uint8Array(65);
 const id = (n: number) => toBase64Url(new Uint8Array(16).fill(n));
 
+test("本人が消したものは、渡さず、ほかの人が持っていても受け取らない", async () => {
+  const [net, a, b, c] = await group(3) as [Net, Node, Node, Node];
+  for (const body of ["1", "消す", "3"]) await a.delivery.send(text(body));
+  await net.run(1000);
+  a.delivery.forget(a.id, 2);
+  b.delivery.forget(a.id, 2); // c だけが、まだ持っている。
+  net.leave(a);
+  net.leave(c);
+  await net.run(10 * 60_000);
+  const late = await enter(net, "後");
+  await net.run(5000);
+  assert.deepEqual(past(late), ["1", "3"]);
+  assert.deepEqual([late.gaps, late.accused], [[], []]);
+
+  const history = new History();
+  for (let i = 1; i <= 5; i++) history.add(id(1), KEY, i, new Uint8Array(1), i);
+  history.remove(id(1), 3);
+  history.remove(id(1), 7); // まだ届いていないもの。
+  assert.deepEqual(history.want(10).have.get(id(1)), [1, 5, 7, 7], "消したものを、また頼む");
+  assert.ok(!history.add(id(1), KEY, 3, new Uint8Array(1), 10) && !history.add(id(1), KEY, 7, new Uint8Array(1), 10));
+  assert.equal(history.page({ type: "past-want", have: new Map(), within: MAX_PAST_AGE }, 10, () => undefined).items.length, 4);
+  for (let i = 8; i <= 1000; i++) history.add(id(1), KEY, i, new Uint8Array(1), i);
+  assert.deepEqual(history.want(2000).have.get(id(1)), [1, 1000], "捨てた数が合わない");
+});
+
 test("1000 通と 1 か月まで残し、1 人が送りすぎても、ほかの人の分は残る", () => {
   const history = new History();
   const all = (now: number) => history.page({ type: "past-want", have: new Map(), within: MAX_PAST_AGE }, now, () => undefined);

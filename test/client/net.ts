@@ -55,7 +55,7 @@ export class Net {
   /** 書き換えて返すと、改ざんになる。null なら捨てる。 */
   tamper: (from: Node, to: Node, data: Data) => Data | null = (_f, _t, data) => data;
   readonly #latency: () => number;
-  readonly #queue: { at: number; order: number; run: () => void | Promise<void> }[] = [];
+  readonly #queue: { at: number; order: number; run: () => unknown }[] = [];
   readonly #cables = new Map<string, Cable>();
   readonly #signing = new Set<Promise<unknown>>();
   #order = 0;
@@ -65,7 +65,7 @@ export class Net {
     this.#latency = () => latency + this.random() * jitter;
   }
 
-  after(delay: number, run: () => void | Promise<void>): void {
+  after(delay: number, run: () => unknown): void {
     const item = { at: this.now + delay, order: this.#order++, run };
     let [low, high] = [0, this.#queue.length];
     while (low < high) {

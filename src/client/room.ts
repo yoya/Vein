@@ -3,7 +3,7 @@
 import type { Bytes } from "../protocol/bytes.ts";
 import { fromBase64Url, toBase64Url, utf8 } from "../protocol/bytes.ts";
 import { Format, isTypeName } from "../protocol/envelope.ts";
-import type { Content } from "../protocol/envelope.ts";
+import type { Content, Envelope } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
 import type { ErrorCode } from "../protocol/errors.ts";
 import {
@@ -39,6 +39,8 @@ const MAX_ROOM_NAME_COUNT = 1_000_000_000;
 const MAX_TEXT_BYTES = 8 * 1024;
 const MAX_LISTED_TYPES = 64;
 const FILE_TYPE = "vein.file";
+/** 自分が前に送ったファイルを消す。中身は {seq}。 */
+const REMOVE_TYPE = "vein.remove";
 /** SVG はスクリプトを含められるので、画像として扱わない。 */
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -95,6 +97,8 @@ export interface Incoming {
 }
 
 export interface IncomingFile {
+  /** 消されたときに、file-remove で見分けるための ID。 */
+  id: string;
   from: Member;
   /** 自分だけに宛てられたもの。 */
   direct: boolean;
@@ -140,6 +144,8 @@ export interface RoomEvents {
   value: Incoming;
   /** 誰かがファイルか画像を送った。 */
   file: IncomingFile;
+  /** 送った人が、ファイルを消した。id は file で渡したもの。表示しているものを消す。 */
+  "file-remove": { id: string };
   /** 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに起きる。 */
   audio: { from: Member; stream: MediaStream };
   /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。大人数のルームでは 4 人まで。 */
@@ -244,6 +250,10 @@ export class Room {
   #introduce!: () => Promise<void>;
   /** アプリに渡した音声。 */
   #heard = new Map<string, MediaStream>();
+  /** 自分が送ったか、集め始めたファイル。消すときに使う。値は、中身を集めるときの番号。 */
+  readonly #sentFiles = new Map<string, string>();
+  readonly #fetchedFiles = new Map<string, string>();
+  readonly #removedFiles = new Set<string>();
 
   /** アプリは createRoom か joinRoom を使う。 */
   static async join(supernode: string, roomKey: Bytes, options: JoinOptions): Promise<Room> {
@@ -322,8 +332,8 @@ export class Room {
     this.#delivery.setNear(near);
   }
 
-  /** ファイルか画像を送る。20 MB まで。知らせ終わったら終わる。中身は、相手が受け取り始めてから送る。 */
-  async sendFile(file: Blob, { to, name, onProgress }: SendFileOptions = {}): Promise<void> {
+  /** ファイルか画像を送る。20 MB まで。知らせ終わったら、removeFile に使う ID を返す。中身は、相手が受け取り始めてから送る。 */
+  async sendFile(file: Blob, { to, name, onProgress }: SendFileOptions = {}): Promise<string> {
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
     if (file.size > MAX_FILE_SIZE) {
       throw new VeinError("too-large", `ファイルが大きすぎる（${file.size} バイト、上限 ${MAX_FILE_SIZE} バイト）`);
@@ -348,11 +358,31 @@ export class Room {
       ...(preview && { preview: toBase64Url(preview) }),
     };
     const body = utf8(JSON.stringify(manifest));
-    const id = await fileId(body);
+    const hash = await fileId(body);
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
-    this.#files.share(id, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })));
+    this.#files.share(hash, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })));
     const content = { type: FILE_TYPE, typeVersion: 1, format: Format.Json, body };
-    await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
+    const seq = await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
+    const id = publicId(this.nodeId, seq, to);
+    this.#sentFiles.set(id, hash);
+    return id;
+  }
+
+  /**
+   * 自分が送ったファイルを消す。相手には file-remove で伝わり、後から来た人にも届かなくなる。
+   * 相手が保存したものは消せない。入り直す前に送ったものも消せない。
+   */
+  async removeFile(id: string): Promise<void> {
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    const hash = this.#sentFiles.get(id);
+    if (hash === undefined) throw new VeinError("invalid-data", "自分が送ったファイルではないか、もう消した");
+    this.#sentFiles.delete(id);
+    this.#files.remove(hash);
+    const [, seq, to] = id.split("/");
+    const content = { type: REMOVE_TYPE, typeVersion: 1, format: Format.Json, body: utf8(JSON.stringify({ seq: Number(seq) })) };
+    if (to) return void (await this.#delivery.sendTo(to, content));
+    await this.#delivery.send(content);
+    this.#delivery.forget(this.nodeId, Number(seq));
   }
 
   get mic(): Mic {
@@ -410,9 +440,12 @@ export class Room {
       me,
       roomId: keys.roomId,
       events: {
-        onMessage: (from, content, direct) => this.#receive("message", from, content, { direct }),
-        onValue: (from, content) => this.#receive("value", from, content, {}),
-        onPast: (from, profile, content, at) => this.#receivePast(from, profile, content, { at: new Date(at), past: true }),
+        onMessage: (from, envelope, direct) => this.#receiveMessage(from, envelope, direct),
+        onValue: (from, content) => {
+          const arrival = { at: new Date(), past: false };
+          this.#whenKnown(from, (member) => this.#show("value", member, content, arrival));
+        },
+        onPast: (from, profile, envelope, at) => this.#receivePast(from, profile, envelope, { at: new Date(at), past: true }),
         onProfile: (from, content) => this.#receiveProfile(from, content),
         onGap: (from, count) => this.#whenKnown(from, (member) => this.#emit("gap", { from: member, count })),
         onMic: (from, on) => this.#voice.receive(from, on),
@@ -446,7 +479,7 @@ export class Room {
       requestMic: (on) => this.#mesh.requestMic(on),
       openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
     });
-    const types = [FILE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
+    const types = [FILE_TYPE, REMOVE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
     this.#introduce = () =>
       delivery.setProfile({
         type: "vein.profile",
@@ -555,23 +588,46 @@ export class Room {
     };
   }
 
-  #receive(event: "message" | "value", from: string, content: Content, extra: { direct?: boolean }): void {
-    const arrival = { at: new Date(), past: false };
-    this.#whenKnown(from, (member) => this.#show(event, member, content, { ...arrival, ...extra }));
+  #receiveMessage(from: string, envelope: Envelope, direct: boolean): void {
+    if (envelope.type === REMOVE_TYPE) return this.#receiveRemoval(from, envelope, direct);
+    const extra = { at: new Date(), past: false, direct };
+    const id = publicId(from, envelope.seq, direct ? this.nodeId : undefined);
+    this.#whenKnown(from, (member) => this.#showMessage(id, member, envelope, extra));
   }
 
-  #receivePast(nodeId: string, profile: Content | undefined, content: Content, arrival: Arrival): void {
+  /** ブロックした人の分も消す。消せるのは、その人が送ったものだけ。 */
+  #receiveRemoval(from: string, envelope: Envelope, direct: boolean): void {
+    const { seq } = (decode(envelope) ?? {}) as { seq?: number };
+    if (!Number.isInteger(seq) || seq! < 1 || seq! >= envelope.seq) return;
+    if (!direct) this.#delivery.forget(from, seq!);
+    const id = publicId(from, seq!, direct ? this.nodeId : undefined);
+    if (this.#removedFiles.has(id)) return;
+    this.#removedFiles.add(id);
+    const hash = this.#fetchedFiles.get(id);
+    this.#fetchedFiles.delete(id);
+    // 同じ目録を、ほかの人が送り直していることがある。その人の分まで消さない。
+    const others = [...this.#fetchedFiles.values(), ...this.#sentFiles.values()];
+    if (hash !== undefined && !others.includes(hash)) this.#files.remove(hash);
+    this.#emit("file-remove", { id });
+  }
+
+  #receivePast(nodeId: string, profile: Content | undefined, envelope: Envelope, arrival: Arrival): void {
+    if (envelope.type === REMOVE_TYPE) return this.#receiveRemoval(nodeId, envelope, false);
     if (this.#blocked.has(nodeId)) return;
     const entry = this.#entries.get(nodeId);
     const member = entry?.announced
       ? entry.member
       : { nodeId, name: "", app: "", types: [], ...(profile && readProfile(profile)) };
-    this.#show("message", member, content, { ...arrival, direct: false });
+    this.#showMessage(publicId(nodeId, envelope.seq), member, envelope, { ...arrival, direct: false });
+  }
+
+  #showMessage(id: string, from: Member, content: Content, extra: Arrival & { direct: boolean }): void {
+    if (content.type === FILE_TYPE) this.#showFile(id, from, content, extra);
+    else this.#show("message", from, content, extra);
   }
 
   #show(event: "message" | "value", from: Member, content: Content, extra: Arrival & { direct?: boolean }): void {
     const { type, typeVersion: version } = content;
-    if (type === FILE_TYPE && event === "message") return this.#showFile(from, content, extra);
     const definition = this.#types.get(type);
     if (!definition) return this.#emit("unknown", { from, type, version });
     const data = decode(content);
@@ -584,20 +640,23 @@ export class Room {
     if (valid) this.#emit(event, { from, type, version, data, ...extra } as RoomEvents[typeof event] & never);
   }
 
-  #showFile(from: Member, content: Content, { at, past, direct = false }: Arrival & { direct?: boolean }): void {
+  #showFile(id: string, from: Member, content: Content, { at, past, direct }: Arrival & { direct: boolean }): void {
     const manifest = readManifest(decode(content));
-    if (!manifest) return;
+    if (!manifest || this.#removedFiles.has(id)) return;
     const { name, mime, size, preview } = manifest;
     const isImage = IMAGE_TYPES.has(mime);
     const fetch = async (onProgress?: (ratio: number) => void, onlySender?: boolean) => {
-      const id = await fileId(content.body);
+      const hash = await fileId(content.body);
       if (this.#left) throw new VeinError("left", "ルームを離れた後");
+      if (this.#removedFiles.has(id)) throw new VeinError("file-removed", "送った人がファイルを消した");
+      this.#fetchedFiles.set(id, hash);
       const report = (ratio: number) => this.#guard("onProgress", () => onProgress?.(ratio));
-      const chunks = await this.#files.fetch(id, manifest, from.nodeId, report, onlySender);
+      const chunks = await this.#files.fetch(hash, manifest, from.nodeId, report, onlySender);
       return new Blob(chunks, { type: isImage ? mime : "application/octet-stream" });
     };
     let result: Promise<Blob> | undefined;
     this.#emit("file", {
+      id,
       from,
       direct,
       name,
@@ -705,6 +764,11 @@ export class Room {
       console.error(`vein: ${what} の処理中のエラー`, error);
     }
   }
+}
+
+/** 誰が何番目に送ったか。1 人宛てなら、その相手も入れる。 */
+function publicId(sender: string, seq: number, to?: string): string {
+  return [sender, seq, ...(to === undefined ? [] : [to])].join("/");
 }
 
 function checkName(name: string): string {

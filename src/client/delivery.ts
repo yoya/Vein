@@ -55,9 +55,9 @@ export interface Link {
 }
 
 export interface DeliveryEvents {
-  onMessage(from: string, content: Content, direct: boolean): void;
+  onMessage(from: string, envelope: Envelope, direct: boolean): void;
   /** 参加する前か、離れている間に送られたもの。もういない人の分もある。at は、渡した人が受け取ったという時刻。 */
-  onPast(from: string, profile: Content | undefined, content: Content, at: number): void;
+  onPast(from: string, profile: Content | undefined, envelope: Envelope, at: number): void;
   onValue(from: string, content: Content): void;
   onProfile(from: string, content: Content): void;
   /** 補えなかったメッセージがある。 */
@@ -248,8 +248,8 @@ export class Delivery {
 
   // ---- 送る ----
 
-  /** 全員に、確実に届ける。封をして、繋がっている相手に送り始めたら終わる。 */
-  send(content: Content): Promise<void> {
+  /** 全員に、確実に届ける。封をして、繋がっている相手に送り始めたら終わる。連番を返す。 */
+  send(content: Content): Promise<number> {
     checkSize(content);
     return this.#inOrder(async () => {
       const seq = this.#sent + 1;
@@ -258,11 +258,17 @@ export class Delivery {
       const held = this.#hold(this.#me.nodeId, seq, bytes);
       this.#history.add(this.#me.nodeId, this.#me.publicKey, seq, bytes, this.#now());
       for (const neighbor of this.#neighbors.values()) this.#sendHeld(neighbor, held);
+      return seq;
     });
   }
 
-  /** 1 人だけに、確実に届ける。相手が受け取ったら終わる。 */
-  async sendTo(nodeId: string, content: Content): Promise<void> {
+  /** 全員に送られたものを、本人が消した。後から来た人に渡さない。 */
+  forget(sender: string, seq: number): void {
+    this.#history.remove(sender, seq);
+  }
+
+  /** 1 人だけに、確実に届ける。相手が受け取ったら終わる。その人宛ての連番を返す。 */
+  async sendTo(nodeId: string, content: Content): Promise<number> {
     checkSize(content);
     const arrived = await this.#inOrder(async () => {
       const member = this.#members.get(nodeId);
@@ -281,9 +287,10 @@ export class Delivery {
       this.#events.onNeedLink(nodeId);
       if (neighbor) this.#sendHeld(neighbor, outgoing);
       // Promise をそのまま返すと、ここで届くまで待ってしまい、次の送信が止まる。
-      return { promise };
+      return { promise, seq };
     });
-    return arrived.promise;
+    await arrived.promise;
+    return arrived.seq;
   }
 
   /** 最新の値だけを届ける。送りすぎないよう、間隔より速い分は、種類ごとに最新のものだけを送る。 */

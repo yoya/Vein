@@ -829,6 +829,26 @@ const tests = {
     }
     pick(a, "メモ.TXT");
     await until("テキストは届く", () => b.text("#log li:last-child").includes("メモ.TXT") && button(b, "ダウンロード"));
+    // 画像を送って消す。
+    const canvas = Object.assign(document.createElement("canvas"), { width: 600, height: 400 });
+    canvas.getContext("2d").fillRect(0, 0, 100, 100);
+    const files = new DataTransfer();
+    files.items.add(new File([await new Promise((resolve) => canvas.toBlob(resolve))], "絵.png", { type: "image/png" }));
+    a.find("[name=file]").files = files.files;
+    a.find("[name=file]").dispatchEvent(new Event("change"));
+    await until("サムネールが届く", () => b.find("#log img") && a.find("#log li:last-child button"));
+    check(![...b.frame.contentDocument.querySelectorAll("#log button")].some((x) => x.innerText === "消す"), "人のファイルを消せる");
+    a.find("#log li:last-child button").click();
+    await until("相手のサムネールも消える", () => !b.find("#log img") && b.text("#log").includes("送った人がファイルを消しました"));
+    check(!a.find("#log img") && a.text("#log").includes("ファイルを消しました"), "自分の画面に残った");
+    check(b.text("#log").includes("メモ.TXT"), "ほかのファイルまで消えた");
+    const late = await openChat("Late", hash, "/samples/chat/?");
+    if (late.find("dialog")) await enter(late);
+    await until("後から入る", () => late.text("#log").includes("メモ.TXT"));
+    await sleep(1000);
+    check(!late.find("#log img"), "消した画像が、後から入った人に見えた");
+    late.frame.remove();
+    await until("去る", () => b.text("summary") === "自分と 1 人");
     // 別のアプリは、何でも送ってくる。
     const other = await joinRoom(invite, { profile: { name: "別のアプリ", app: "org.example.other" } });
     all.push(other);
@@ -1045,6 +1065,36 @@ const tests = {
     await until("後から入っても、決めた名前になる", () => d.roomName === roomName);
     await sleep(3500);
     check(c.roomName === roomName, "後から来た人の古い名前に負けた");
+  },
+
+  async "API：送ったファイルを消すと、相手にも伝わり、集めている途中でも止まり、後から来た人には届かない"() {
+    const { rooms: [a, b, c], invite } = await openRooms(["Alice", "Bob", "Carol"]);
+    const image = new File([noise(3_000_000)], "a.bin");
+    const id = await a.sendFile(image);
+    const keep = await a.sendFile(new File(["残す"], "keep.txt"));
+    const secret = await a.sendFile(new File(["b だけに"], "b.txt"), { to: b.nodeId });
+    await until("届く", () => b.got("file").length === 3 && c.got("file").length === 2);
+    const [first, , direct] = b.got("file");
+    check(first.id === id && direct.id === secret && c.got("file")[1].id === keep, "ID が違う");
+    check((await codeOf(b.removeFile(id))) === "invalid-data", "人のファイルを消せた");
+    check((await codeOf(b.send("vein.remove", { seq: 1 }))) === "invalid-data", "消す知らせを、アプリが直接送れた");
+    c.block(a.nodeId);
+    const loading = codeOf(first.blob());
+    await a.removeFile(id);
+    await a.removeFile(secret);
+    check((await loading) === "file-removed", "集めるのをやめない");
+    check((await codeOf(first.blob())) === "file-removed", "消した後に集められる");
+    check((await codeOf(a.removeFile(id))) === "invalid-data", "2 度消せた");
+    await until("伝わる", () => b.got("file-remove").map((e) => e.id).join() === [id, secret].join() && c.got("file-remove").map((e) => e.id).join() === id);
+    check(b.got("unknown").length === 0, "消す知らせが、アプリに渡った");
+    a.leave();
+    const d = await joinRoom(invite, { profile: { name: "Dave", app: "org.example.test" } });
+    all.push(d);
+    const seen = [];
+    d.on("file", (file) => seen.push(file.name));
+    await until("後から入った人に、残したものが届く", () => seen.length > 0);
+    await sleep(1000);
+    check(seen.join() === "keep.txt", `後から入った人に届いた: ${seen}`);
   },
 
   async "API：知らない種類は知らせるだけ、誤りは理由の分かる例外になる"() {
