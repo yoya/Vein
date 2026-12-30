@@ -1057,7 +1057,7 @@ const tests = {
     for (const doc of ["/README.md", "/API.md"]) {
       const text = await (await fetch(doc)).text();
       for (const [, block] of text.matchAll(/```ts\n(.*?)```/gs)) {
-        const code = block.replace(/^import .*$/gm, "").replaceAll("ws://127.0.0.1:8787/", config.main)
+        const code = block.replace(/^import .*$/gm, "").replaceAll("ws://127.0.0.1:4848/", config.main)
           .replaceAll("(d: any)", "(d)");
         const { rooms, invite } = await openRooms(["A", "B"]);
         const example = new AsyncFunction(...names, `{\n${code}\n}`);

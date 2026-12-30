@@ -30,7 +30,7 @@ if (location.hash) {
   room = await joinRoom(location.hash, { profile });
 } else {
   // ルームを作る人
-  const created = await createRoom({ supernode: "ws://127.0.0.1:8787/", profile });
+  const created = await createRoom({ supernode: "ws://127.0.0.1:4848/", profile });
   room = created.room;
   const link = document.querySelector("#invite");
   link.href = created.invite;
@@ -60,7 +60,7 @@ document.querySelector("form").onsubmit = async (event) => {
 npm run samples
 ```
 
-http://127.0.0.1:8780/samples/hello/ を開き、出てきたリンクを別の窓で開くと、2 つの窓の間で文字を送れます。
+http://127.0.0.1:4848/samples/hello/ を開き、出てきたリンクを別の窓で開くと、2 つの窓の間で文字を送れます。
 
 名前の入力、参加者の一覧、画像、再接続の表示まで備えた例は [samples/chat/](../samples/chat/) にあります。
 

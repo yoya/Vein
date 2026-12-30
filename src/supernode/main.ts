@@ -1,6 +1,7 @@
 // npm run supernode で起動する。--config を付けると公開用、付けなければ手元用。
 
 import { parseArgs } from "node:util";
+import { DEFAULT_PORT } from "./config.ts";
 import { listenLocal } from "./listen.ts";
 import { startPublic } from "./main-public.ts";
 
@@ -19,6 +20,6 @@ if (values.config !== undefined) {
   }
   await startPublic(values.config);
 } else {
-  const supernode = await listenLocal({ port: Number(values.port ?? 8787), turnPort: Number(values["turn-port"] ?? 3478) });
+  const supernode = await listenLocal({ port: Number(values.port ?? DEFAULT_PORT), turnPort: Number(values["turn-port"] ?? 3478) });
   console.log(`スーパーノード（手元用）: ${supernode.url}  STUN/TURN: UDP ${supernode.turnPort}`);
 }

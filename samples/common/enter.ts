@@ -7,7 +7,7 @@ import { FRAME, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
-const SUPERNODE = params.get("supernode") ?? "ws://127.0.0.1:8787/";
+const SUPERNODE = params.get("supernode") ?? "ws://127.0.0.1:4848/";
 
 const REASONS: Partial<Record<VeinError["code"], string>> = {
   "invalid-invite": "招待 URL が正しくありません",

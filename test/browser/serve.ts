@@ -2,7 +2,7 @@
 
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { extname } from "node:path";
 
@@ -14,9 +14,9 @@ const stripped = new Map<string, { source: string; code: string }>();
 
 export type Handler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>;
 
-/** pages は URL のパスとファイルの組。この PC の中からだけ使える。 */
-export async function servePages(port: number, pages: Record<string, URL>, handler?: Handler): Promise<Server> {
-  const server = createServer(async (request, response) => {
+/** pages は URL のパスとファイルの組。listenLocal に渡すと、スーパーノードと同じポートで配れる。 */
+export function pageListener(pages: Record<string, URL>, handler?: Handler): RequestListener {
+  return async (request, response) => {
     try {
       const path = new URL(request.url ?? "/", "http://localhost").pathname.replace(/^(\/samples\/[a-z]+\/)$/, "$1index.html");
       if (request.method === "GET" && /^\/(src\/(client|protocol)|samples\/[a-z]+)\/[a-z-]+\.ts$/.test(path)) {
@@ -41,7 +41,12 @@ export async function servePages(port: number, pages: Record<string, URL>, handl
       if (!response.headersSent) response.writeHead(500);
       response.end();
     }
-  });
+  };
+}
+
+/** ページだけを配る。この PC の中からだけ使える。 */
+export async function servePages(port: number, pages: Record<string, URL>, handler?: Handler): Promise<Server> {
+  const server = createServer(pageListener(pages, handler));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", resolve);

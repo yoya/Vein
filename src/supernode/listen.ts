@@ -35,6 +35,8 @@ export interface LocalOptions {
   limits?: Partial<HubLimits>;
   /** 自分のほかに、自分の URL として認めるもの。 */
   extraServers?: string[];
+  /** 同じポートで画面も配るとき。 */
+  onRequest?: RequestListener;
 }
 
 /** 手元用。この PC の中からだけ使える。 */
@@ -50,7 +52,7 @@ export async function listenLocal(options: LocalOptions): Promise<Supernode> {
     servers: [`ws://localhost:${port}/`, `ws://${host}:${port}/`, ...(options.extraServers ?? [])],
     limits: { perIp: null, publicRooms: PUBLIC_ROOM_LIMITS, ...options.limits },
   });
-  return serve(server, hub, turn, `ws://${host}:${port}/`, (request) => clientIp(request, undefined));
+  return serve(server, hub, turn, `ws://${host}:${port}/`, (request) => clientIp(request, undefined), options.onRequest);
 }
 
 export interface PublicOptions {

@@ -27,11 +27,11 @@ npm install
 npm run samples
 ```
 
-http://127.0.0.1:8780/samples/chat/ を開き、自分の名前とルーム名を入れると、チャットのルームができます。自分の名前を聞かれるのは最初の一度だけです。どちらも、後から上の欄で変えられます。左の欄には、参加中のルームと、参加していない公開ルームが並び、選ぶと入れます。公開ルームもそこで作れます。「招待 URL をコピー」を押し、その URL を別の窓や別のブラウザで開くと、同じルームに入れます。コードは [samples/chat/](samples/chat/) にあります。
+http://127.0.0.1:4848/samples/chat/ を開き、自分の名前とルーム名を入れると、チャットのルームができます。自分の名前を聞かれるのは最初の一度だけです。どちらも、後から上の欄で変えられます。左の欄には、参加中のルームと、参加していない公開ルームが並び、選ぶと入れます。公開ルームもそこで作れます。「招待 URL をコピー」を押し、その URL を別の窓や別のブラウザで開くと、同じルームに入れます。コードは [samples/chat/](samples/chat/) にあります。
 
 入った後、上の欄の「声」と「白板」を押すと、同じルームを音声共有とホワイトボードで開けます。声を同じ PC の 2 つの窓で試すと、自分の声が返ってきて響くので、イヤホンを使ってください。コードは [samples/voice/](samples/voice/) と [samples/board/](samples/board/) にあります。
 
-1 つの画面にたくさんのノードを並べて試すには、上のコマンドを止めてから `npm run try:room` を実行し、http://127.0.0.1:8786/?nodes=4 を開きます。Safari では、1 ページのノードを 4 つまでにしてください。
+1 つの画面にたくさんのノードを並べて試すには、上のコマンドを止めてから `npm run try:room` を実行し、http://127.0.0.1:4848/?nodes=4 を開きます。Safari では、1 ページのノードを 4 つまでにしてください。
 
 ## アプリから使う
 
@@ -49,7 +49,7 @@ import { createRoom, joinRoom } from "./src/client/index.ts";
 const profile = { name: "Alice", app: "org.example.chat" };
 
 // ルームを作る人
-const { room, invite } = await createRoom({ supernode: "ws://127.0.0.1:8787/", profile });
+const { room, invite } = await createRoom({ supernode: "ws://127.0.0.1:4848/", profile });
 const url = `${location.origin}/${invite}`; // これを相手に渡す
 
 // 招待された人は、代わりにこちらを使う

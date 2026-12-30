@@ -120,7 +120,7 @@ for (const { engine, command, args, shard, shards } of launchers) {
       // 文書の「最小のコード」を、接続先だけ変えて、そのまま配る。
       const html = /```html\n(.*?)```/s.exec(await readFile(pages["/API.md"], "utf8"))![1]!;
       response.setHeader("content-type", "text/html; charset=utf-8");
-      response.end(html.replace("ws://127.0.0.1:8787/", main.url));
+      response.end(html.replace("ws://127.0.0.1:4848/", main.url));
     } else if (/^\/built\/[a-z-]+(\/[a-z-]+)+(\/|\.(js|css|html))/.test(request.url!)) {
       // 書き出したものをそのまま、npm run serve と同じ制限を付けて配る。試験の枠に入れることだけは許す。
       response.setHeader("content-security-policy", PAGE_HEADERS["content-security-policy"]);

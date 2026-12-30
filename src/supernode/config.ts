@@ -39,7 +39,7 @@ export interface PublicConfig {
 export class ConfigError extends Error {}
 
 /** 番号を書かなかったときのポート。443 は別の Web サーバーが使っていることが多いので避ける。 */
-const DEFAULT_PORT = 4848;
+export const DEFAULT_PORT = 4848;
 
 const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList", "closedRooms", "hiddenRooms", "deniedIps"];
 

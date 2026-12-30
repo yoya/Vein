@@ -2,7 +2,7 @@
 //
 //   npm run try:relay            手元の 127.0.0.1 だけで受け付ける
 //   npm run try:relay -- --host 192.168.1.10             指定した自分の IP アドレスで受け付ける
-//   npm run try:relay -- --port 8788 --turn-port 3479    2 つ目を同時に動かす
+//   npm run try:relay -- --port 4849 --turn-port 3479    2 つ目を同時に動かす
 //
 // /lab?nodes=6 を開くと、1 つのページの中で 6 ノードを動かす。mode と hold も付けられる。
 //
@@ -22,7 +22,7 @@ import { listenTurn } from "../../src/supernode/turn.ts";
 const { values: args } = parseArgs({
   options: {
     host: { type: "string", default: "127.0.0.1" },
-    port: { type: "string", default: "8787" },
+    port: { type: "string", default: "4848" },
     "turn-port": { type: "string", default: "3478" },
   },
 });
