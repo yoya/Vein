@@ -43,6 +43,35 @@ const tools = {
     for (const point of points) send("move", point);
     send("up", points.at(-1));
   },
+  /** サンプルとは別に、このページの中で、同じルームに count 人を入れる。 */
+  crowd: [],
+  async gather(hash, count) {
+    for (const { room } of tools.crowd.splice(0)) room.leave();
+    const { joinRoom } = await import("/src/client/index.ts");
+    for (let i = 0; i < count; i++) {
+      const room = await joinRoom(hash, { profile: { name: `参加者${i}`, app: "org.example.test" } });
+      const one = { room, texts: [] };
+      room.on("message", ({ data }) => one.texts.push(data.text));
+      tools.crowd.push(one);
+    }
+  },
+  /** 本物のマイクの代わりに、合成した音で話す。 */
+  async speak(room) {
+    const context = new AudioContext();
+    const out = context.createMediaStreamDestination();
+    const sound = new OscillatorNode(context, { frequency: 600 });
+    sound.connect(new GainNode(context, { gain: 0.3 })).connect(out);
+    sound.start();
+    await room.mic.request({ track: out.stream.getAudioTracks()[0] });
+  },
+  /** 名前が name の人と、直接繋がっている人数。 */
+  async linkedTo(name) {
+    const linked = await Promise.all(tools.crowd.map(async ({ room }) => {
+      const id = room.members.find((m) => m.name === name)?.nodeId;
+      return (await room.stats()).some((s) => s.nodeId === id && s.path);
+    }));
+    return linked.filter(Boolean).length;
+  },
   inked: (x, y) => tools.find("canvas").getContext("2d").getImageData(x, y, 1, 1).data[3] > 200,
 };
 document.addEventListener("visibilitychange", () => (tools.hidden += document.hidden ? 1 : 0));

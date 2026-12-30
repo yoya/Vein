@@ -16,11 +16,11 @@ import { servePages } from "./serve.ts";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const DEVICE = process.env.IOS_DEVICE ?? "iPhone 18 Pro";
 /** 用意と試験の、それぞれの期限。 */
-const DEADLINE = 120_000;
+const DEADLINE = 300_000;
 const manual = process.argv.includes("--open");
 
 const run = promisify(execFile);
-const simctl = async (...args: string[]) => (await run("xcrun", ["simctl", ...args])).stdout.trim();
+const simctl = async (...args: string[]) => (await run("xcrun", ["simctl", ...args], { timeout: DEADLINE })).stdout.trim();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 離れたブラウザのページ。指示を 1 つずつ渡し、結果を待つ。 */
@@ -46,7 +46,7 @@ class Remote {
     return value;
   }
 
-  async until(what: string, code: string, ms = 15_000): Promise<void> {
+  async until(what: string, code: string, ms = 30_000): Promise<void> {
     const end = Date.now() + ms;
     while (!(await this.run(code))) {
       if (Date.now() > end) throw new Error(`${this.name}: ${ms / 1000} 秒以内に起きない: ${what}\n${await this.run("t.text('body')")}`);
@@ -107,7 +107,9 @@ function resume(stopped: { pid: number; name: string }[]): string[] {
   }).map((p) => p.name);
 }
 
+let current = "";
 async function step(name: string, action: () => Promise<string | void>): Promise<void> {
+  current = name;
   const from = Date.now();
   const note = await action();
   console.log(`  成功 ${((Date.now() - from) / 1000).toFixed(1)}s ${name}${note ? ` — ${note}` : ""}`);
@@ -212,6 +214,77 @@ async function test(supernode: Supernode): Promise<void> {
     return `${Math.round(gone / 1000)} 秒閉じ、開いてから ${(took / 1000).toFixed(1)} 秒`;
   });
 
+  const CROWD = 10;
+  const everyone = `自分と ${CROWD + 1} 人`;
+  /** PC のページの中に 10 人を足し、iPhone も含めて 12 人にする。 */
+  const gather = async (sample: string) => {
+    await enter(sample);
+    await pc.run(`t.gather(t.frame.contentWindow.location.hash, ${CROWD})`);
+    for (const r of both) await r.until("12 人がそろう", `t.text('summary') === '${everyone}'`, 30_000);
+  };
+
+  await step("12 人のルーム：文字とファイルが、繋がっていない人との間でも届く", async () => {
+    await gather("chat");
+    let links = CROWD;
+    // 切り替わった後に、余分な接続を切るまで待つ。
+    for (let i = 0; i < 60 && links > 6; i++) {
+      await sleep(500);
+      links = await pc.run("t.linkedTo('iPhone')");
+    }
+    check(links <= 6, `iPhone が、${links} 人と繋がったまま`);
+    await iphone.run("t.say('iPhone から全員へ')");
+    await pc.until("全員に届く", "t.crowd.every((c) => c.texts.includes('iPhone から全員へ'))");
+    await pc.run("Promise.all(t.crowd.map(({ room }, i) => room.send('vein.text', { text: `から${i}` })))");
+    const wanted = [...Array(CROWD).keys()].map((i) => `から${i}`).join(" ");
+    await iphone.until("全員の文字が届く", `${JSON.stringify(wanted)}.split(" ").every((s) => t.text('#log').includes(s))`);
+    await pc.run(`t.crowd[${CROWD - 1}].room.sendFile(new File([new Uint8Array(600_000)], "資料.zip"))`);
+    await iphone.until("ファイルの知らせが届く", "t.text('#log').includes('資料.zip')");
+    // 保存してよいかを尋ねる画面には触れられないので、保存はしない。
+    await iphone.run("(t.frame.contentWindow.HTMLAnchorElement.prototype.click = () => {}, 1)");
+    await iphone.run("[...t.frame.contentDocument.querySelectorAll('#log button')].find((b) => b.innerText.includes('ダウンロード')).click()");
+    await iphone.until("ファイルを受け取る", "!!t.find(\"#log a[download='資料.zip']\")", 30_000);
+    return `iPhone と繋がった相手は、${CROWD} 人のうち ${links} 人`;
+  });
+
+  await step("12 人のルーム：画面を閉じて退出とみなされても、開くだけで戻る", async () => {
+    const from = await away(async () => {
+      supernode.disconnectAll();
+      await pc.run("t.crowd[0].room.send('vein.text', { text: '群1' })");
+      await pc.until("退出とみなす", `t.text('summary') === '自分と ${CROWD} 人'`, 60_000);
+      await pc.run("t.crowd[0].room.send('vein.text', { text: '群2' })");
+      await pc.run("t.crowd[0].room.send('vein.text', { text: '群3' })");
+    });
+    await iphone.until("閉じている間の文字が届く", "t.text('#log').includes('群3')", 30_000);
+    const took = Date.now() - from;
+    await iphone.until("全員がまた見える", `t.text('summary') === '${everyone}'`, 30_000);
+    await iphone.run("t.say('また来た')");
+    await pc.until("戻った人の文字が、全員に届く", "t.crowd.every((c) => c.texts.includes('また来た'))");
+    await sleep(1000); // 遅れて重複が届かないかを見る。
+    check((await said(iphone, "群")) === "群1 群2 群3", `順番か数が違う: ${await said(iphone, "群")}`);
+    check(await pc.run("t.crowd.every((c) => c.texts.filter((s) => s === 'また来た').length === 1)"), "重複した");
+    return `開いてから ${(took / 1000).toFixed(1)} 秒`;
+  });
+
+  await step("12 人のルーム：話している人が iPhone でも分かり、iPhone も順番を待てる（音そのものは調べない）", async () => {
+    await gather("voice");
+    for (const i of [0, 1, 2, 3]) await pc.run(`t.speak(t.crowd[${i}].room)`);
+    await iphone.until("話している 4 人が分かる", "t.frame.contentDocument.querySelectorAll('#people li.on').length === 4", 30_000);
+    await iphone.until("いっぱいと分かる", "t.text('#talk') === '話す（順番を待つ）'");
+    // マイクの許可を求める画面には触れられないので、無音を渡す。
+    await iphone.run(`(() => {
+      const w = t.frame.contentWindow;
+      Object.defineProperty(w.navigator, "mediaDevices", { value: {
+        getUserMedia: async () => new w.AudioContext().createMediaStreamDestination().stream,
+      } });
+      t.find("#talk").click();
+    })()`);
+    await iphone.until("順番を待つ", "t.text('#talk').startsWith('順番待ち 1 番目')");
+    await pc.run("t.crowd[0].room.mic.release()");
+    await iphone.until("順番が来る", "t.text('#talk') === '止める'");
+    await pc.until("iPhone が話していると分かる", "[...t.frame.contentDocument.querySelectorAll('#people li.on')].some((li) => li.innerText.includes('iPhone'))");
+    await pc.run("t.crowd.splice(0).forEach(({ room }) => room.leave())");
+  });
+
   await step("ホワイトボード：線が互いに届き、全部消せる", async () => {
     await enter("board");
     await pc.run("t.draw([200, 200], [600, 200])");
@@ -299,7 +372,7 @@ async function main(): Promise<void> {
     await pc.run("1");
   };
   const limit = async (what: string, action: Promise<void>) => {
-    const late = sleep(DEADLINE).then(() => { throw new Error(`${what}が ${DEADLINE / 1000} 秒で終わらない（計算機が混んでいると起きる）`); });
+    const late = sleep(DEADLINE).then(() => { throw new Error(`${what}が ${DEADLINE / 1000} 秒で終わらない（計算機が混んでいると起きる）。途中のもの: ${current}`); });
     await Promise.race([action, late]);
   };
   await limit("用意", step(`${DEVICE} のシミュレーターと、PC のブラウザを用意する`, async () => {
