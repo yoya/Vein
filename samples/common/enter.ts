@@ -48,7 +48,8 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   document.body.append(dialog);
   const [title, about, , submit, alert] = dialog.querySelector("form")!.children as unknown as HTMLElement[];
   const name = dialog.querySelector("input")!;
-  name.value = params.get("name") ?? sessionStorage.getItem("name") ?? "";
+  // このタブで使った名前がなければ、この端末で最後に使った名前にする。
+  name.value = params.get("name") || sessionStorage.getItem("name") || localStorage.getItem("name") || "";
   title!.textContent = location.hash ? "招待されたルームに入る" : "新しいルームを作る";
   let server = SUPERNODE;
   try {
@@ -72,7 +73,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       let invite = location.hash;
       if (invite) room = await joinRoom(invite, options);
       else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options }));
-      sessionStorage.setItem("name", name.value);
+      for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name.value);
       history.replaceState({ entered: true }, "", location.pathname + location.search + invite);
       showHeader(room, location.origin + location.pathname + invite);
       dialog.remove();
