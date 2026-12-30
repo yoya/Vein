@@ -169,6 +169,11 @@ test("1000 通と 1 か月まで残し、1 人が送りすぎても、ほかの�
   assert.deepEqual(all(6000 + MAX_PAST_AGE).items.length, 300);
 });
 
+test("マイクの知らせの、形の壊れたものを断る", () => {
+  assert.deepEqual(parseControl(formatControl({ type: "mic", on: true })), { type: "mic", on: true });
+  for (const b of [{ type: "mic" }, { type: "mic", on: 1 }]) assert.equal(parseControl(JSON.stringify(b)), "malformed");
+});
+
 test("過去の分のやりとりの、形の壊れたものを断る", () => {
   const good: Past = { type: "past", authors: new Map([[id(1), { key: "AA" }]]), items: [["AA", 5]], more: false };
   assert.deepEqual(parseControl(formatControl(good)), good);

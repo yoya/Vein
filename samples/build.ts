@@ -17,4 +17,4 @@ for (const [path, text] of await bundleSamples(new URL(values.supernode).href)) 
   await mkdir(dirname(to), { recursive: true });
   await writeFile(to, text);
 }
-console.log(`${values.out}/ に書き出した。${values.out} の中身を HTTPS で配り、samples/chat/ を開く`);
+console.log(`${values.out}/ に書き出した。${values.out} の中身を HTTPS で配り、samples/chat/ か samples/voice/ を開く`);

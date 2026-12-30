@@ -17,4 +17,6 @@ const { values } = parseArgs({
 const supernode = await listenLocal({ port: Number(values["supernode-port"]), turnPort: Number(values["turn-port"]) });
 await servePages(Number(values.port), {});
 const query = values["supernode-port"] === "8787" ? "" : `?supernode=${supernode.url}`;
-console.log(`チャット: http://127.0.0.1:${values.port}/samples/chat/${query}`);
+for (const [name, folder] of [["チャット", "chat"], ["音声共有", "voice"]]) {
+  console.log(`${name}: http://127.0.0.1:${values.port}/samples/${folder}/${query}`);
+}

@@ -108,6 +108,7 @@ export class Net {
       onProfile: (from, c) => void node.profiles.set(from, read(from, c, false).body),
       onGap: (from, count, direct) => void node.gaps.push({ from, count, direct }),
       onFileControl: () => {},
+      onMic: () => {},
       onMisbehavior: (neighbor) => void node.accused.push(neighbor),
     };
     const sign: typeof identity.sign = (...args) => {

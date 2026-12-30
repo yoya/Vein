@@ -94,6 +94,7 @@ export class Mesh {
   #socket: WebSocket | undefined;
   #turn: TurnAccess | undefined;
   #turnAt = 0;
+  #mic: MediaStreamTrack | null = null;
   #bulk = { amount: 0, at: 0 };
   #heardAt = 0;
   #rejoinDelay = FIRST_REJOIN_DELAY;
@@ -131,6 +132,12 @@ export class Mesh {
   /** 送れなければ false。 */
   send(nodeId: string, channel: ChannelName, data: string | Bytes): boolean {
     return this.#remotes.get(nodeId)?.link?.send(channel, data) ?? false;
+  }
+
+  /** 全員に送る音声。後から繋がる相手にも送る。 */
+  setMic(track: MediaStreamTrack | null): void {
+    this.#mic = track;
+    for (const { link } of this.#remotes.values()) link?.setMic(track);
   }
 
   /** 選ばれた経路。診断用。 */
@@ -332,6 +339,7 @@ export class Mesh {
       n,
       turn: this.#turn!,
       relayOnly: this.#options.relayOnly ?? false,
+      mic: this.#mic,
       send: (signal) => this.#sendSignal(nodeId, signal),
       allowRelayed: (size) => this.#allowRelayed(size),
       onBulkReady: () => this.#options.onBulkReady?.(nodeId),

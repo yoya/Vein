@@ -33,6 +33,8 @@ export interface LinkOptions {
   n: number;
   turn: TurnAccess;
   relayOnly: boolean;
+  /** 相手に送る音声。 */
+  mic: MediaStreamTrack | null;
   /** 中継で bulk を送ってよければ、その量を使う。 */
   allowRelayed(size: number): boolean;
   send(signal: Signal): void;
@@ -57,6 +59,9 @@ export class PeerLink {
   readonly #channels = new Map<ChannelName, RTCDataChannel>();
   readonly #timer: ReturnType<typeof setTimeout>;
   #probe: ReturnType<typeof setTimeout> | undefined;
+  #mic: MediaStreamTrack | null;
+  /** 相手が音声に対応していない版なら、ないまま。 */
+  #audio: RTCRtpTransceiver | undefined;
   #offer: string | undefined;
   #described = false;
   #candidates: Signal[] = [];
@@ -67,8 +72,11 @@ export class PeerLink {
   constructor(options: LinkOptions) {
     this.n = options.n;
     this.#options = options;
+    this.#mic = options.mic;
     const { urls, username, password } = options.turn;
     this.#pc = new RTCPeerConnection({
+      // 音声とデータで経路を分けると、中継の割り当てが倍になる。
+      bundlePolicy: "max-bundle",
       iceTransportPolicy: options.relayOnly ? "relay" : "all",
       iceServers: [{ urls, username, credential: password }],
     });
@@ -106,6 +114,7 @@ export class PeerLink {
   /** offer を出す側だけが呼ぶ。 */
   start(): void {
     this.#run(async () => {
+      this.#useAudio(this.#pc.addTransceiver("audio", { direction: "sendrecv" }));
       await this.#pc.setLocalDescription();
       this.#offer = this.#pc.localDescription!.sdp;
       this.#describe({ n: this.n, kind: "offer", sdp: this.#offer });
@@ -117,6 +126,11 @@ export class PeerLink {
     this.#run(async () => {
       if (signal.kind === "offer") {
         await this.#pc.setRemoteDescription({ type: "offer", sdp: signal.sdp });
+        const audio = this.#pc.getTransceivers().find((t) => t.receiver.track.kind === "audio");
+        if (audio) {
+          audio.direction = "sendrecv";
+          this.#useAudio(audio);
+        }
         await this.#pc.setLocalDescription();
         const { sdp } = this.#pc.localDescription!;
         this.#describe({ n: this.n, kind: "answer", sdp, offer: await hash(signal.sdp) });
@@ -132,6 +146,17 @@ export class PeerLink {
         await this.#pc.addIceCandidate({ candidate, sdpMid, sdpMLineIndex }).catch(() => {});
       }
     });
+  }
+
+  /** 相手の音声。マイクが切れている間は、何も届かない。 */
+  get incoming(): MediaStreamTrack | undefined {
+    return this.#audio?.receiver.track;
+  }
+
+  setMic(track: MediaStreamTrack | null): void {
+    this.#mic = track;
+    // 閉じる途中の接続では失敗する。
+    this.#audio?.sender.replaceTrack(track).catch(() => {});
   }
 
   /** 切れているか、送信待ちが多ければ false。 */
@@ -185,6 +210,13 @@ export class PeerLink {
       all.find((s) => s.type === "candidate-pair" && s.nominated && s.state === "succeeded");
     const type = (id: unknown) => stats.get(id as string)?.candidateType;
     return pair && `${type(pair.localCandidateId)} - ${type(pair.remoteCandidateId)}`;
+  }
+
+  #useAudio(audio: RTCRtpTransceiver): void {
+    this.#audio = audio;
+    // マイクが入ったと知らされるまでは、届いても鳴らさない。
+    audio.receiver.track.enabled = false;
+    this.setMic(this.#mic);
   }
 
   #receiveProbe(data: string): void {

@@ -1,4 +1,4 @@
-// チャットの画面とスーパーノードを、1 つのポートでまとめて公開する。Web サーバーは要らない。
+// サンプルの画面とスーパーノードを、1 つのポートでまとめて公開する。Web サーバーは要らない。
 // 設定は、スーパーノードの公開用と同じ（docs/OPERATION.md）。
 //
 //   npm run serve [-- --config vein.json]
@@ -23,4 +23,6 @@ const config = await startPublic(values.config, async ({ url }) => {
     }
   };
 });
-console.log(`チャット: ${config.url.replace("wss:", "https:")}samples/chat/`);
+for (const [name, folder] of [["チャット", "chat"], ["音声共有", "voice"]]) {
+  console.log(`${name}: ${config.url.replace("wss:", "https:")}samples/${folder}/`);
+}

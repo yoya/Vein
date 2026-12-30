@@ -53,7 +53,9 @@ export type Control =
       directStart?: number;
     }
   /** 相手から自分宛てのものを、どこまで受け取ったか。 */
-  | { type: "ack"; direct: number };
+  | { type: "ack"; direct: number }
+  /** 送り手がマイクを入れているか。繋がった直後は、切れているものとする。 */
+  | { type: "mic"; on: boolean };
 
 const MAX_ENTRIES = 1000;
 
@@ -71,6 +73,7 @@ export function parseControl(text: string): Control | "malformed" | "unknown" {
   }
   if (typeof c !== "object" || c === null) return "malformed";
   if (c.type === "ack") return isNumber(c.direct) ? { type: "ack", direct: c.direct } : "malformed";
+  if (c.type === "mic") return typeof c.on === "boolean" ? { type: "mic", on: c.on } : "malformed";
   if (c.type === "seek" || c.type === "holds") {
     const { type, file, chunks } = c;
     if (!isFileId(file) || !Array.isArray(chunks) || chunks.length > MAX_CHUNKS || !chunks.every(isChunk)) {

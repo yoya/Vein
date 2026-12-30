@@ -58,6 +58,7 @@ export interface DeliveryEvents {
   /** 補えなかったメッセージがある。 */
   onGap(from: string, count: number, direct: boolean): void;
   onFileControl(from: string, control: FileControl): void;
+  onMic(from: string, on: boolean): void;
   /** 不正なデータを繰り返し送ってくる隣。 */
   onMisbehavior(neighbor: string): void;
 }
@@ -396,6 +397,7 @@ export class Delivery {
       neighbor.link.send("ctl", formatControl(this.#history.page(control, this.#now(), profile)));
       return;
     }
+    if (control.type === "mic") return this.#events.onMic(from, control.on);
     if (control.type !== "have" && control.type !== "ack") return this.#events.onFileControl(from, control);
     const now = this.#now();
     const member = this.#members.get(from)!;

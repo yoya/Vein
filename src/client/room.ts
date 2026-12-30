@@ -22,6 +22,7 @@ import { createRoomKey, isDisplayName, normalizeName, openPrivateRoom } from "..
 import { Delivery } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
+import { Voice } from "./voice.ts";
 
 const TICK = 500;
 /** 紹介が届くのを待つ時間。過ぎたら、名前なしで知らせる。 */
@@ -110,6 +111,12 @@ export interface RoomEvents {
   value: Incoming;
   /** 誰かがファイルか画像を送った。 */
   file: IncomingFile;
+  /** 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに起きる。 */
+  audio: { from: Member; stream: MediaStream };
+  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。 */
+  speakers: Member[];
+  /** 自分のマイクが入ったか、切れた。マイクを抜かれたときにも切れる。 */
+  mic: { on: boolean };
   /** このアプリが扱えない種類。 */
   unknown: { from: Member; type: string; version: number };
   /** 届かずに失われたメッセージの数。 */
@@ -119,6 +126,18 @@ export interface RoomEvents {
   "security-error": { nodeId: string; detail: string };
   /** 戻れない理由で終わった。leave() では起きない。 */
   closed: { reason: ErrorCode };
+}
+
+/** 自分のマイク。 */
+export interface Mic {
+  readonly on: boolean;
+  /**
+   * 話し始める。利用者に許可を求めて、マイクを開く。
+   * track を渡すと、マイクの代わりにそれを送る。渡した track は、release しても止めない。
+   */
+  request(options?: { track?: MediaStreamTrack }): Promise<void>;
+  /** 話すのをやめ、マイクを閉じる。 */
+  release(): void;
 }
 
 const STANDARD_TYPES: Record<string, TypeDefinition> = {
@@ -185,6 +204,13 @@ export class Room {
   #mesh!: Mesh;
   #ticker: ReturnType<typeof setInterval> | undefined;
   #left = false;
+  readonly #voice = new Voice({
+    onMic: (on) => this.#emit("mic", { on }),
+    onChange: () => this.#updateSpeakers(),
+    setTrack: (track) => this.#mesh.setMic(track),
+  });
+  /** アプリに渡した音声。 */
+  #heard = new Map<string, MediaStream>();
 
   /** アプリは createRoom か joinRoom を使う。 */
   static async join(supernode: string, roomKey: Bytes, options: JoinOptions): Promise<Room> {
@@ -261,13 +287,30 @@ export class Room {
     await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
   }
 
+  get mic(): Mic {
+    const voice = this.#voice;
+    return {
+      get on() {
+        return voice.on;
+      },
+      request: async ({ track } = {}) => {
+        if (this.#left) throw new VeinError("left", "ルームを離れた後");
+        await voice.request(track);
+        if (this.#left) throw new VeinError("left", "ルームを離れた後");
+      },
+      release: () => voice.release(),
+    };
+  }
+
   /** この人から届くものを、アプリに渡さない。相手には分からない。 */
   block(nodeId: string): void {
     this.#blocked.add(nodeId);
+    this.#updateSpeakers();
   }
 
   unblock(nodeId: string): void {
     this.#blocked.delete(nodeId);
+    this.#updateSpeakers();
   }
 
   leave(): void {
@@ -297,6 +340,7 @@ export class Room {
         onPast: (from, profile, content, at) => this.#receivePast(from, profile, content, { at: new Date(at), past: true }),
         onProfile: (from, content) => this.#receiveProfile(from, content),
         onGap: (from, count) => this.#whenKnown(from, (member) => this.#emit("gap", { from: member, count })),
+        onMic: (from, on) => this.#voice.receive(from, on),
         onFileControl: (from, control) => this.#files.receive(from, control),
         onMisbehavior: (neighbor) => {
           this.#mesh.drop(neighbor);
@@ -342,10 +386,12 @@ export class Room {
       onLinkOpen: (nodeId, link) => {
         delivery.linkOpened(nodeId, link);
         files.linkOpened(nodeId, link);
+        this.#voice.linkOpened(nodeId, link);
       },
       onLinkLost: (nodeId) => {
         delivery.linkLost(nodeId);
         files.linkLost(nodeId);
+        this.#voice.linkLost(nodeId);
       },
       onBulkReady: (nodeId) => files.flush(nodeId),
       onData: (from, channel, data) => {
@@ -366,6 +412,7 @@ export class Room {
     this.#ticker = setInterval(() => {
       delivery.tick();
       files.tick();
+      this.#voice.tick();
     }, TICK);
   }
 
@@ -373,6 +420,8 @@ export class Room {
     this.#left = true;
     clearInterval(this.#ticker);
     this.#files.stop();
+    this.#voice.stop();
+    this.#heard.clear();
     for (const [nodeId, entry] of this.#entries) {
       clearTimeout(entry.timer);
       this.#delivery.removeMember(nodeId); // 待っている送信を、失敗として終わらせる。
@@ -473,6 +522,28 @@ export class Room {
     entry.announced = true;
     this.#emit("member-join", entry.member);
     for (const task of entry.waiting.splice(0)) task();
+    this.#updateSpeakers();
+  }
+
+  /** 名前が分かっていて、ブロックしていない人の声だけを渡す。 */
+  #updateSpeakers(): void {
+    const before = this.#heard;
+    const heard = new Map<string, MediaStream>();
+    for (const { member, announced } of this.#entries.values()) {
+      const stream = this.#voice.stream(member.nodeId);
+      if (stream && announced && !this.#blocked.has(member.nodeId)) heard.set(member.nodeId, stream);
+    }
+    if (heard.size === before.size && [...heard].every(([id, stream]) => before.get(id) === stream)) return;
+    this.#heard = heard;
+    // アプリが持ち続けている音声も、鳴らないようにする。
+    for (const [id, stream] of before) if (heard.get(id) !== stream) enable(stream, false);
+    for (const stream of heard.values()) enable(stream, true);
+    const speakers = [...heard.keys()].map((id) => this.#entries.get(id)!.member);
+    for (const from of speakers) {
+      const stream = heard.get(from.nodeId)!;
+      if (before.get(from.nodeId) !== stream) this.#emit("audio", { from, stream });
+    }
+    this.#emit("speakers", speakers);
   }
 
   /** 参加を知らせる前に、その人のメッセージを渡さない。 */
@@ -501,6 +572,10 @@ export class Room {
       console.error(`vein: ${what} の処理中のエラー`, error);
     }
   }
+}
+
+function enable(stream: MediaStream, enabled: boolean): void {
+  for (const track of stream.getTracks()) track.enabled = enabled;
 }
 
 /** 形が正しくなければ undefined。 */
