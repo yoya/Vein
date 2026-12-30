@@ -2,9 +2,10 @@
 
 import { Mesh } from "/src/client/mesh.ts";
 import { fromBase64Url } from "/src/protocol/bytes.ts";
-import { createRoom, describeInvite, joinRoom } from "/src/client/index.ts";
+import { VeinError, createRoom, describeInvite, joinRoom } from "/src/client/index.ts";
 import { createIdentity, readPeer } from "/src/protocol/identity.ts";
 import { createRoomKey, openPrivateRoom } from "/src/protocol/room.ts";
+import { formatInvite } from "/src/protocol/invite.ts";
 
 const config = await (await fetch("/config")).json();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,6 +23,9 @@ async function until(what, condition, ms = 15000) {
   }
 }
 
+// 試験の窓が隠れていても、画面を開いているものとして動かす。
+Object.defineProperty(document, "visibilityState", { get: () => "visible" });
+
 const connections = [];
 /** 中継の利用者名から、ノードの公開鍵を引く。どの接続がどのノードのものかを知るため。 */
 const owners = new Map();
@@ -30,14 +34,24 @@ globalThis.RTCPeerConnection = class extends Native {
   constructor(config) {
     super(config);
     this.owner = owners.get(config.iceServers[0].username);
+    this.channels = [];
     connections.push(this);
+  }
+  createDataChannel(...args) {
+    const channel = super.createDataChannel(...args);
+    this.channels.push(channel);
+    return channel;
   }
 };
 
 const NativeSocket = WebSocket;
+const sockets = [];
+/** config.strict のスーパーノードに繋げないようにする。ほかの試験は、同じページで並行に動いている。 */
+let offline = false;
 globalThis.WebSocket = class extends NativeSocket {
   constructor(url) {
-    super(url);
+    super(offline && url === config.strict ? config.nobody : url);
+    sockets.push(this);
     this.addEventListener("message", ({ data }) => {
       const message = JSON.parse(data);
       if (message.type === "welcome") owners.set(message.turn.username, this.publicKey);
@@ -125,14 +139,14 @@ const TYPES = {
 };
 
 /** アプリ向けの API で、同じルームに入る。 */
-async function openRooms(names, types = TYPES, more = {}) {
+async function openRooms(names, types = TYPES, { supernode = config.main, ...more } = {}) {
   const rooms = [];
   let invite;
   for (const name of names) {
     const options = { profile: { name, app: "org.example.test" }, types, ...more };
     if (invite) rooms.push(await joinRoom(`https://example.org/app/${invite}`, options));
     else {
-      const created = await createRoom({ supernode: config.main, ...options });
+      const created = await createRoom({ supernode, ...options });
       invite = created.invite;
       rooms.push(created.room);
     }
@@ -158,7 +172,648 @@ function noise(size) {
 const digest = async (blob) => new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())).join();
 const path = async (room) => (await room.stats()).map((s) => s.path).join();
 
+/** 別のページを、同じ窓の中の枠で開く。 */
+async function openFrame(url) {
+  const frame = document.createElement("iframe");
+  // 窓からはみ出すと、WebKit が描画を 10 秒に 1 回まで間引く。
+  frame.style = "position: fixed; top: 0; left: 0; width: 400px; height: 600px";
+  frame.src = url;
+  document.body.append(frame);
+  await new Promise((resolve) => (frame.onload = resolve));
+  const find = (selector) => frame.contentDocument.querySelector(selector);
+  const text = (selector) => find(selector)?.innerText ?? "";
+  return { frame, find, text, page: frame.contentWindow };
+}
+async function openChat(name, hash = "", page = `/samples/chat/?supernode=${encodeURIComponent(config.main)}&`) {
+  const chat = await openFrame(`${page}name=${name}${hash}`);
+  await until("名前の欄が出る", () => chat.find("dialog[open]"));
+  return chat;
+}
+const enter = async (chat) => {
+  chat.find("dialog button").click();
+  await until("入る", () => !chat.find("dialog"));
+};
+
+/** 1 つを使い回す。多く作ると、重くなる。 */
+let context;
+function openAudio() {
+  context ??= new AudioContext();
+  context.resume();
+  return context;
+}
+/** 決まった高さの音。 */
+function tone(frequency) {
+  openAudio();
+  const oscillator = new OscillatorNode(context, { frequency });
+  const volume = new GainNode(context, { gain: 0.3 });
+  const out = context.createMediaStreamDestination();
+  oscillator.connect(volume).connect(out);
+  oscillator.start();
+  return { track: out.stream.getAudioTracks()[0], volume };
+}
+/** 本物のマイクの代わりに、合成した音を渡す。 */
+function fakeMicrophone({ page }, getUserMedia) {
+  Object.defineProperty(page.navigator, "mediaDevices", { value: { getUserMedia } });
+}
+/** 届いた音を調べる。 */
+function listen(stream) {
+  // Chrome は、audio 要素にも繋がないと、相手の音声を AudioContext に流さない。
+  const element = Object.assign(new Audio(), { srcObject: stream, muted: true });
+  element.play().catch(() => {});
+  openAudio();
+  const analyser = new AnalyserNode(context, { fftSize: 2048 });
+  context.createMediaStreamSource(stream).connect(analyser);
+  const bins = new Float32Array(analyser.frequencyBinCount);
+  const wave = new Float32Array(256);
+  const level = (frequency) => {
+    analyser.getFloatFrequencyData(bins);
+    return bins[Math.round((frequency * analyser.fftSize) / context.sampleRate)];
+  };
+  return {
+    hears: (frequency) => level(frequency) > -50,
+    silent: () => (analyser.getFloatFrequencyData(bins), Math.max(...bins) < -70),
+    loud: () => (analyser.getFloatTimeDomainData(wave), wave.some((v) => Math.abs(v) > 0.05)),
+  };
+}
+/** 届いた声を、送った人の名前ごとに調べられるようにする。 */
+function hearAll(room) {
+  room.ears = {};
+  room.audioCount = 0;
+  room.on("audio", ({ from, stream }) => {
+    room.audioCount++;
+    room.ears[from.name] = listen(stream);
+  });
+  room.speaking = "";
+  room.on("speakers", (list) => (room.speaking = list.map((m) => m.name).sort().join()));
+  return room;
+}
+
 const tests = {
+  async "サンプルのホワイトボード：線・途中の線・消去・引き継ぎが全員で同じになり、チャットとも同じルームで動く"() {
+    const page = (name, folder = "board", hash = "") =>
+      openFrame(`/samples/${folder}/?supernode=${encodeURIComponent(config.main)}&name=${name}${hash}`);
+    const start = async (frame) => {
+      await until("名前の欄が出る", () => frame.find("dialog[open]"));
+      await enter(frame);
+      if (!frame.find("canvas")) return frame;
+      frame.page.confirm = () => true;
+      frame.find("canvas").setPointerCapture = () => {}; // 作り物の操作では、捕まえられない。
+      return frame;
+    };
+    const pointer = (frame, type, x, y) => {
+      const canvas = frame.find("canvas");
+      const box = canvas.getBoundingClientRect();
+      const at = { clientX: box.left + (x / 1600) * box.width, clientY: box.top + (y / 1000) * box.height };
+      canvas.dispatchEvent(new frame.page.PointerEvent(`pointer${type}`, { pointerId: 1, ...at }));
+    };
+    const draw = (frame, ...points) => {
+      pointer(frame, "down", ...points[0]);
+      for (const p of points.slice(1)) pointer(frame, "move", ...p);
+      pointer(frame, "up", ...points.at(-1));
+    };
+    const pick = (frame, i) => frame.frame.contentDocument.querySelectorAll("#tools input")[i].click();
+    /** その場所の色。何もなければ空。 */
+    const color = (frame, x, y) => {
+      const [r, g, b, a] = frame.find("canvas").getContext("2d").getImageData(x, y, 1, 1).data;
+      return a < 200 ? "" : r > 180 ? "赤" : b > 180 ? "青" : "黒";
+    };
+    const a = await start(await page("Alice"));
+    const hash = a.page.location.hash;
+    draw(a, [100, 100], [300, 100]);
+    const b = await start(await page("Bob", "board", hash));
+    await until("後から入っても見える", () => color(b, 200, 100) === "黒");
+    pick(b, 1);
+    draw(b, [100, 200], [300, 200]);
+    pick(b, 2);
+    draw(b, [500, 500]);
+    await until("線と点が届く", () => color(a, 200, 200) === "赤" && color(a, 500, 500) === "青");
+
+    pointer(b, "down", 100, 300);
+    pointer(b, "move", 300, 300);
+    await until("引いている途中も見える", () => color(a, 200, 300) === "青");
+    a.find("#tools button").click();
+    await until("消える", () => ["100", "200"].every((y) => color(b, 200, Number(y)) === ""));
+    pointer(b, "up", 300, 300);
+    await until("消した後に引き終えた線は残る", () => color(a, 200, 300) === "青" && color(b, 200, 300) === "青");
+
+    // 履歴に残る 500 通より多く、線を引く。最初の線は、履歴からは消える。
+    const room = await joinRoom(hash, {
+      profile: { name: "Many", app: "org.example.board" },
+      types: { "org.example.board.sheet": { version: 1, check: () => true } },
+    });
+    all.push(room);
+    const stroke = (i) => ({ id: `many${i}`, n: 100 + i, color: "#dd3333", points: [i, 600, i, 900] });
+    for (let i = 0; i < 560; i++) {
+      await room.send("org.example.board.sheet", { page: 1, strokes: [stroke(i * 2)] });
+      if (i % 50 === 0) await sleep(20);
+    }
+    await until("全部の線が届く", () => color(a, 0, 700) === "赤" && color(b, 1118, 700) === "赤");
+    // 前の紙の線は、後から届いても出ない。壊れたものも無視する。
+    await room.send("org.example.board.sheet", { page: 0, strokes: [{ ...stroke(1), points: [1300, 100, 1500, 100] }] });
+    await room.send("org.example.board.sheet", { page: 1, strokes: [{ ...stroke(3), points: [1300, 200, 9999, 200] }] });
+    await room.send("org.example.board.sheet", { page: 1, strokes: [{ ...stroke(5), points: [1300, 300, 1500, 300] }] });
+    await until("続きが届く", () => color(a, 1400, 300) === "赤");
+    check(color(a, 1400, 100) === "" && color(a, 1400, 200) === "", "出してはいけない線が出た");
+    room.leave();
+    const c = await start(await page("Carol", "board", hash));
+    await until("消えた履歴の分も引き継がれる", () => color(c, 0, 700) === "赤" && color(c, 200, 300) === "青");
+
+    // 別のアプリと、同じルームに入る。
+    const chat = await start(await page("Dave", "chat", hash));
+    await until("互いに見える", () => chat.text("summary") === "自分と 3 人");
+    chat.find("[name=text]").value = "こんにちは";
+    chat.find("#compose").requestSubmit();
+    await until("チャットの文字が、ホワイトボードに出る", () => [a, b, c].every((f) => f.text("#text") === "Dave: こんにちは"));
+    draw(a, [1300, 500], [1500, 500]);
+    await until("チャットの人がいても描ける", () => color(c, 1400, 500) === "黒");
+    check(!chat.text("#log").includes("sheet") && chat.find("#compose"), "チャットが、知らない種類で乱れた");
+    check(a.find("body").scrollWidth <= 400, "横にはみ出した");
+    const link = [...a.frame.contentDocument.querySelectorAll("nav a")].map((l) => l.href);
+    check(link.length === 2 && link.every((l) => l.endsWith(hash)), "ほかのアプリへのリンクが違う");
+    for (const f of [a, b, c, chat]) f.frame.remove();
+  },
+
+  async "音声：話者ごとに別々に届き、止める・後から入る・ブロックする・繋ぎ直すと、そのとおりになる"() {
+    const { rooms: [a, b, c], invite } = await openRooms(["A", "B", "C"]);
+    for (const room of [a, b, c]) hearAll(room);
+    const mic = [];
+    a.on("mic", ({ on }) => mic.push(on));
+    await Promise.all([a.mic.request({ track: tone(600).track }), b.mic.request({ track: tone(1500).track })]);
+    await until("2 人の声が届く", () => c.speaking === "A,B" && c.ears.A.hears(600) && c.ears.B.hears(1500));
+    check(!c.ears.A.hears(1500) && !c.ears.B.hears(600), "声が混ざった");
+    await until("話す人同士にも届く", () => a.speaking === "B" && a.ears.B.hears(1500) && b.ears.A?.hears(600));
+
+    const late = hearAll(await joinRoom(invite, { profile: { name: "Late", app: "org.example.test" } }));
+    all.push(late);
+    await until("後から来た人にも届く", () => late.speaking === "A,B" && late.ears.A.hears(600) && late.ears.B.hears(1500));
+
+    c.block(a.nodeId);
+    await until("ブロックすると止まる", () => c.speaking === "B" && c.ears.A.silent());
+    c.unblock(a.nodeId);
+    await until("解除すると戻る", () => c.speaking === "A,B" && c.ears.A.hears(600));
+
+    // A の接続をすべて切る。
+    for (const connection of connections) {
+      const owner = await readPeer(fromBase64Url(connection.owner));
+      if (owner.nodeId === a.nodeId) connection.channels[0].close();
+    }
+    await until("切れたら、話していないとみなす", () => c.speaking === "B");
+    await until("繋ぎ直すと戻る", () => c.speaking === "A,B" && c.ears.A.hears(600) && a.speaking === "B" && a.ears.B.hears(1500));
+
+    a.mic.release();
+    await until("止めると届かない", () => [b, c, late].every((r) => !r.speaking.includes("A") && r.ears.A.silent()));
+    check(mic.join() === "true,false" && !a.mic.on, `自分のマイクの知らせが違う: ${mic}`);
+    const { track } = tone(600);
+    await a.mic.request({ track });
+    await until("もう一度話せる", () => c.speaking === "A,B" && c.ears.A.hears(600));
+    a.leave();
+    await until("去ると止まる", () => c.speaking === "B");
+    check(track.readyState === "live", "アプリが渡した音声を止めた");
+    check(await codeOf(a.mic.request({ track })) === "left", "離れた後に話せた");
+  },
+
+  async "音声：マイクが切れていると言いながら送られた音は、鳴らさない"() {
+    const { rooms: [a, b] } = await openRooms(["A", "B"]);
+    hearAll(b);
+    for (const connection of connections) {
+      const owner = await readPeer(fromBase64Url(connection.owner));
+      if (owner.nodeId !== a.nodeId) continue;
+      const [ctl] = connection.channels;
+      const send = ctl.send.bind(ctl);
+      ctl.send = (data) => data.includes('"mic"') || send(data);
+    }
+    await a.mic.request({ track: tone(600).track });
+    const [connection] = await Promise.all(connections.map(async (c) =>
+      (await readPeer(fromBase64Url(c.owner))).nodeId === b.nodeId && c)).then((list) => list.filter(Boolean));
+    const received = async () => [...(await connection.getStats()).values()].find((s) => s.type === "inbound-rtp")?.packetsReceived ?? 0;
+    for (let i = 0; i < 100 && (await received()) < 20; i++) await sleep(50);
+    check((await received()) >= 20, "音が送られていない");
+    check(b.speaking === "" && b.audioCount === 0, "話していると知らせた");
+    check(connection.getReceivers().every((r) => !r.track.enabled), "鳴る状態になっている");
+  },
+
+  async "音声：中継だけでも届き、遅れは 0.3 秒以内"() {
+    const { rooms: [a, b] } = await openRooms(["A", "B"], TYPES, { relayOnly: true });
+    hearAll(b);
+    const { track, volume } = tone(600);
+    await a.mic.request({ track });
+    await until("届く", () => b.ears.A?.hears(600));
+    check((await path(a)) === "relay - relay", "中継を通っていない");
+    const delays = [];
+    for (let i = 0; i < 7; i++) {
+      volume.gain.value = 0;
+      await until("静かになる", () => !b.ears.A.loud());
+      await sleep(300);
+      const at = performance.now();
+      volume.gain.value = 0.3;
+      while (!b.ears.A.loud() && performance.now() - at < 3000) await sleep(2);
+      delays.push(performance.now() - at);
+    }
+    const median = delays.sort((x, y) => x - y)[3];
+    check(median < 300, `遅い: ${delays.map(Math.round)}`);
+    return `中央値 ${Math.round(median)} ミリ秒（${Math.round(delays[0])}〜${Math.round(delays[6])}）`;
+  },
+
+  async "音声：10 人が同時に話しても、全員に全員の声が別々に届く"() {
+    if (config.engine === "webkit") return "Chrome だけで試す（WebKit は 1 ページに多くの接続を置けない）";
+    const names = [..."ABCDEFGHIJ"];
+    const { rooms } = await openRooms(names);
+    rooms.forEach(hearAll);
+    const pitch = (i) => 500 + i * 300;
+    await Promise.all(rooms.map((room, i) => room.mic.request({ track: tone(pitch(i)).track })));
+    const others = (i) => names.filter((_, j) => j !== i);
+    await until("全員に届く", () => rooms.every((room, i) => others(i).every((name) =>
+      room.ears[name]?.hears(pitch(names.indexOf(name))))), 25000);
+    check(rooms.every((room, i) => room.speaking === others(i).join()), "話している人の一覧が違う");
+    for (const room of rooms) room.leave();
+  },
+
+  async "ピアリレー：人数が増えると切り替わり、文字・1 人宛て・ファイルが、繋がっていない人にも届く"() {
+    const names = [..."ABCDEFGHIJKL"].slice(0, config.engine === "webkit" ? 5 : 12);
+    const texts = (room) => room.got("message").filter((m) => m.type === "vein.text").map((m) => m.data.text);
+    // Chrome では、既定の人数（11 人）で切り替わることを確かめる。
+    const supernode = config.engine === "webkit" ? config.crowded : config.main;
+    const { rooms, invite } = await openRooms(names.slice(0, 3), TYPES, { supernode });
+    await rooms[0].send("vein.text", { text: "少人数" });
+    const sending = (async () => {
+      for (let i = 0; i < 30; i++) {
+        await rooms[0].send("vein.text", { text: `途中 ${i}` });
+        await sleep(100);
+      }
+    })();
+    for (const name of names.slice(3)) {
+      const room = await joinRoom(invite, { profile: { name, app: "org.example.test" }, types: TYPES });
+      room.log = [];
+      for (const e of ["message", "value", "gap", "security-error"]) room.on(e, (value) => room.log.push({ e, value }));
+      room.got = (e) => room.log.filter((l) => l.e === e).map((l) => l.value);
+      rooms.push(room);
+      all.push(room);
+    }
+    await sending;
+    await until("全員の名前が分かる", () => rooms.every((r) => r.members.length === names.length - 1));
+    const all31 = ["少人数", ...[...Array(30).keys()].map((i) => `途中 ${i}`)];
+    // 後から入った人には、入る前の分が、後から届くことがある。
+    await until("切り替わる間も欠けず、重ならない", () => rooms.slice(1).every((r) => [...texts(r)].sort().join() === [...all31].sort().join()));
+    check(rooms.slice(1, 3).every((r) => texts(r).join() === all31.join()), "順番が違う");
+    const open = async (room) => (await room.stats()).filter((s) => s.path).map((s) => s.nodeId);
+    const links = async () => Promise.all(rooms.map(async (r) => (await open(r)).length));
+    let counts = await links();
+    for (let i = 0; i < 50 && counts.some((n) => n > 6); i++) {
+      await sleep(400);
+      counts = await links();
+    }
+    check(counts.every((n) => n <= 6), `繋がる相手が多すぎる: ${counts}`);
+
+    await Promise.all(rooms.map((r) => r.send("vein.text", { text: `から ${r.nodeId}` })));
+    await until("全員の文字が全員に届く", () => rooms.every((r) => rooms.every((o) => o === r || texts(r).includes(`から ${o.nodeId}`))));
+    const near = await open(rooms[0]);
+    // WebKit は、1 ページに多くの接続を置くと、まとめて止まる。全員が繋がる人数でしか試せない。
+    const far = config.engine === "webkit" ? rooms[4] : rooms.find((r) => r !== rooms[0] && !near.includes(r.nodeId));
+    check(far, "全員と繋がったまま");
+    await rooms[0].send("vein.text", { text: "内緒" }, { to: far.nodeId });
+    check(rooms.every((r) => texts(r).includes("内緒") === (r === far)), "1 人宛てが違う人に届いた");
+
+    rooms[0].setNear([far.nodeId]);
+    for (let i = 0; i < 100 && !(await open(rooms[0])).includes(far.nodeId); i++) await sleep(100);
+    rooms[0].publish("org.example.point", { x: 1 }, { scope: "near" });
+    rooms[0].publish("org.example.point", { x: 2 });
+    await until("粗い値は全員に届く", () => rooms.slice(1).every((r) => r.got("value").some((v) => v.data.x === 2)));
+    await until("近くの人だけの値も届く", () => far.got("value").some((v) => v.data.x === 1));
+    check(rooms.every((r) => r === far || !r.got("value").some((v) => v.data.x === 1)), "近くの人だけの値が、ほかの人に届いた");
+    check((await codeOf(Promise.resolve().then(() => rooms[0].setNear(["いない"])))) === "not-member", "いない人を選べた");
+
+    const file = new Blob([noise(700_000)], { type: "image/png" });
+    const wanted = await digest(file);
+    const received = rooms.slice(1).map((r) => new Promise((resolve, reject) => r.on("file", (f) => f.blob().then(resolve, reject))));
+    await rooms[0].sendFile(file, { name: "a.png" });
+    for (const blob of await Promise.all(received)) check((await digest(blob)) === wanted, "ファイルの中身が違う");
+
+    for (const r of rooms.splice(1, names.length - 2)) r.leave();
+    await until("減ったことが分かる", () => rooms.every((r) => r.members.length === 1));
+    for (let i = 0; i < 100 && (await links()).some((n) => n !== 1); i++) await sleep(100);
+    check((await links()).every((n) => n === 1), "少人数に戻っても、全員と繋がらない");
+    await rooms[0].send("vein.text", { text: "戻った" });
+    await until("戻っても届く", () => texts(rooms[1]).includes("戻った"));
+    check(rooms.every((r) => r.got("gap").length + r.got("security-error").length === 0), "欠けたか、誤って疑った");
+    for (const r of rooms) r.leave();
+    return `繋がった相手の数 ${counts}`;
+  },
+
+  async "ピアリレー：声が枠の順に届き、枠が空くと次の人が話せて、少人数に戻っても続く"() {
+    const names = [..."ABCDEFGHIJ"].slice(0, config.engine === "webkit" ? 5 : 8);
+    const { rooms, invite } = await openRooms(names.slice(0, 3), TYPES, { supernode: config.crowded });
+    const [a, b, c] = rooms;
+    const mics = {};
+    const watch = (room, name) => {
+      hearAll(room);
+      mics[name] = [];
+      room.on("mic", ({ on, waiting }) => mics[name].push(on ? "話" : waiting ? `待${waiting}` : "切"));
+    };
+    rooms.forEach((r, i) => watch(r, names[i]));
+    const pitches = { A: 600, B: 1500, C: 2400 };
+    const tones = Object.fromEntries(Object.entries(pitches).map(([name, pitch]) => [name, tone(pitch)]));
+    // 少人数では、全員が同時に話せる。
+    for (const [room, name] of [[a, "A"], [b, "B"], [c, "C"]]) await room.mic.request({ track: tones[name].track });
+    await until("少人数で届く", () => a.speaking === "B,C" && c.ears.A?.hears(600) && c.ears.B?.hears(1500));
+
+    for (const name of names.slice(3)) {
+      const room = await joinRoom(invite, { profile: { name, app: "org.example.test" }, types: TYPES });
+      rooms.push(room);
+      all.push(room);
+      watch(room, name);
+    }
+    const quiet = rooms.slice(3);
+    const heard = (room, name) => room.ears[name]?.hears(pitches[name]);
+    await until("先に話し始めた 2 人の声が、全員に届く", () => quiet.every((r) => r.speaking === "A,B" && heard(r, "A") && heard(r, "B")), 9000);
+    check(quiet.every((r) => !r.ears.A.hears(1500) && !r.ears.B.hears(600)), "声が混ざった");
+    check(!c.mic.on && c.mic.waiting === 1 && c.mic.full && mics.C.join() === "話,待1", `枠のない人の知らせが違う: ${mics.C}`);
+    await until("話す人同士にも届く", () => heard(a, "B") && heard(b, "A"));
+
+    await sleep(3000); // 余分な接続が切れ、鳴らす時刻が落ち着くまで。
+    const last = rooms.at(-1);
+    const delays = [];
+    for (let i = 0; i < 5; i++) {
+      tones.A.volume.gain.value = 0;
+      for (let quiet = 0; quiet < 50; quiet = last.ears.A.loud() ? 0 : quiet + 1) await sleep(10);
+      const at = performance.now();
+      tones.A.volume.gain.value = 0.3;
+      while (!last.ears.A.loud() && performance.now() - at < 3000) await sleep(2);
+      delays.push(performance.now() - at);
+    }
+    delays.sort((x, y) => x - y);
+
+    let started = false;
+    const d = rooms[3];
+    const request = d.mic.request({ track: tone(3300).track }).then(() => (started = true));
+    await until("2 番目に並ぶ", () => d.mic.waiting === 2);
+    a.mic.release();
+    await until("次の人が話せる", () => c.mic.on && d.mic.waiting === 1 && quiet.every((r) => r.speaking === "B,C" && heard(r, "C") && r.ears.A.silent()));
+    check(!started, "順番が来る前に、話し始めたことになった");
+    d.mic.release();
+    await request;
+    check(!d.mic.on && d.mic.waiting === 0, "やめたのに並んでいる");
+    last.block(b.nodeId);
+    await until("ブロックすると止まる", () => last.speaking === "C" && last.ears.B.silent());
+
+    for (const r of rooms.splice(2)) r.leave();
+    await until("少人数に戻っても届く", () => a.speaking === "B" && heard(a, "B"));
+    await a.mic.request({ track: tones.A.track });
+    await until("また話せる", () => b.speaking === "A" && heard(b, "A") && !a.mic.full);
+    for (const r of rooms) r.leave();
+    return `遅れ ${delays.map(Math.round)} ミリ秒`;
+  },
+
+  async "ピアリレー：Chrome の 7 人と WebKit の 1 人の間で、文字と声が互いに届く"() {
+    if (!config.both) return "ブラウザが 1 種類なので省略";
+    const webkit = config.engine === "webkit";
+    const [mine, theirs] = webkit ? [600, 1500] : [1500, 600];
+    const invite = formatInvite({ kind: "private", supernode: config.mixed, roomKey: fromBase64Url(config.crossKeys[3]) });
+    const rooms = [];
+    for (let i = 0; i < (webkit ? 1 : 7); i++) {
+      const room = hearAll(await joinRoom(invite, { profile: { name: `${config.engine}${i}`, app: "org.example.test" } }));
+      room.texts = new Set();
+      room.on("message", ({ data }) => room.texts.add(data.text));
+      rooms.push(room);
+      all.push(room);
+    }
+    await until("8 人そろう", () => rooms.every((r) => r.members.length === 7), 25000);
+    await rooms[0].send("vein.text", { text: config.engine });
+    await until("相手の文字が、全員に届く", () => rooms.every((r) => r.texts.has(webkit ? "chrome" : "webkit")));
+    await rooms[0].mic.request({ track: tone(mine).track });
+    await until("相手の声が、全員に届く", () => rooms.every((r) => Object.values(r.ears).some((e) => e.hears(theirs))), 25000);
+    const count = (await rooms[0].stats()).filter((s) => s.path).length;
+    await sleep(3000); // 相手が確かめ終えるまで。
+    return `繋がった相手は ${count} 人`;
+  },
+
+  async "音声：Chrome と WebKit の間で、互いに届く"() {
+    if (!config.both) return "ブラウザが 1 種類なので省略";
+    const [mine, theirs] = config.engine === "webkit" ? [600, 1500] : [1500, 600];
+    const invite = formatInvite({ kind: "private", supernode: config.main, roomKey: fromBase64Url(config.crossKeys[2]) });
+    const room = hearAll(await joinRoom(invite, { profile: { name: config.engine, app: "org.example.test" } }));
+    all.push(room);
+    await room.mic.request({ track: tone(mine).track });
+    await until("相手の声が届く", () => Object.values(room.ears).some((e) => e.hears(theirs)), 25000);
+    await sleep(2000); // 相手が確かめ終えるまで。
+    return path(room);
+  },
+
+  async "サンプルの音声共有：人数の多いルームでは、順番を待って話せる"() {
+    const { rooms, invite } = await openRooms(["A", "B", "C", "D"], TYPES, { supernode: config.crowded });
+    const page = await openFrame(`/samples/voice/?name=Eve${invite.slice(invite.indexOf("#"))}`);
+    await until("名前の欄が出る", () => page.find("dialog[open]"));
+    await enter(page);
+    await until("入った", () => rooms.every((r) => r.members.length === 4));
+    fakeMicrophone(page, async () => new MediaStream([tone(900).track]));
+    for (const room of rooms.slice(0, 2)) await room.mic.request({ track: tone(600).track });
+    await until("いっぱいと分かる", () => page.text("#talk") === "話す（順番を待つ）");
+    page.find("#talk").click();
+    await until("順番が分かる", () => page.text("#talk").startsWith("順番待ち 1 番目"));
+    page.find("#talk").click();
+    await until("やめられる", () => page.text("#talk") === "話す（順番を待つ）");
+    page.find("#talk").click();
+    await until("また待つ", () => page.text("#talk").startsWith("順番待ち 1 番目"));
+    rooms[0].mic.release();
+    await until("順番が来る", () => page.text("#talk") === "止める" && rooms[3].members.length === 4);
+    check(page.find("body").scrollWidth <= 400, "横にはみ出した");
+    page.frame.remove();
+    for (const room of rooms) room.leave();
+  },
+
+  async "公開用：書き出したサンプルの声が、ピアリレーでも届く"() {
+    if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
+    const { rooms, invite } = await openRooms([..."ABCDEFGHIJ"], TYPES, { supernode: config.publicUrl });
+    rooms.forEach(hearAll);
+    const page = await openFrame(`/built/samples/voice/?name=K${invite.slice(invite.indexOf("#"))}`);
+    await until("名前の欄が出る", () => page.find("dialog[open]"));
+    await enter(page);
+    await until("入った", () => rooms.every((r) => r.members.length === 10));
+    fakeMicrophone(page, async () => new MediaStream([tone(900).track]));
+    page.find("#talk").click();
+    await until("声が全員に届く", () => rooms.every((r) => r.ears.K?.hears(900)));
+    page.frame.remove();
+    for (const room of rooms) room.leave();
+  },
+
+  async "サンプルの音声共有：話す、話者が分かる、音量を変える、止める"() {
+    const page = (name) => openFrame(`/samples/voice/?supernode=${encodeURIComponent(config.main)}&name=${name}`);
+    const a = await page("Alice");
+    await until("名前の欄が出る", () => a.find("dialog[open]"));
+    await enter(a);
+    const b = await openFrame(`/samples/voice/?name=Bob${a.page.location.hash}`);
+    await until("名前の欄が出る", () => b.find("dialog[open]"));
+    await enter(b);
+    await until("互いに見える", () => a.text("#people").includes("Bob") && b.text("#people").includes("Alice"));
+    let answer = async () => { throw new DOMException("", "NotAllowedError"); };
+    fakeMicrophone(a, () => answer());
+    a.find("#talk").click();
+    await until("断られたことが分かる", () => a.text("#note").includes("許可されていません"));
+    check(a.text("#talk") === "話す", "話していることになった");
+    const { track } = tone(600);
+    answer = async () => new MediaStream([track]);
+    a.find("#talk").click();
+    await until("話している", () => a.text("#talk") === "止める");
+    await until("相手に出る", () => b.find("#people li.on"));
+    await until("声に合わせて光る", () => b.find("#people li.loud"));
+    const slider = b.find("#people input");
+    slider.value = "0";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+    a.find("#talk").click();
+    await until("止めたことが分かる", () => a.text("#talk") === "話す" && !b.find("#people li.on"));
+    check(track.readyState === "ended", "マイクを開いたままにした");
+    check(b.find("#people input").value === "0", "音量が戻った");
+    check(b.find("body").scrollWidth <= 400, "横にはみ出した");
+    for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "サンプルのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {
+    const a = await openChat("Alice");
+    await enter(a);
+    let copied;
+    // 試験を動かす人のクリップボードは書き換えない。
+    Object.defineProperty(a.page.navigator.clipboard, "writeText", { value: async (text) => (copied = text) });
+    a.find("header button").click();
+    await until("招待 URL をコピーする", () => copied);
+    check(!copied.includes("Alice"), "招待 URL に自分の名前が入った");
+    const b = await openChat("Bob", new URL(copied).hash);
+    await sleep(500);
+    check(a.text("summary") === "まだ自分だけ", "招待を開いただけで、確かめる前に入った");
+    await enter(b);
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+
+    const say = (chat, text) => {
+      chat.find("[name=text]").value = text;
+      chat.find("#compose").requestSubmit();
+    };
+    say(a, "<i>こんにちは</i>");
+    await until("文字が届く", () => b.text("#log").includes("<i>こんにちは</i>"));
+    check(!b.find("#log i"), "届いた文字を HTML として扱った");
+
+    const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 200 });
+    canvas.getContext("2d").fillRect(0, 0, 100, 100);
+    const files = new DataTransfer();
+    files.items.add(new File([await new Promise((resolve) => canvas.toBlob(resolve))], "絵.png", { type: "image/png" }));
+    b.find("[name=image]").files = files.files;
+    b.find("[name=image]").dispatchEvent(new Event("change"));
+    await until("画像が届く", () => a.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    await until("届いたことが分かる", () => b.text("#log").includes("1 人に届きました"));
+
+    b.find("header li button").click();
+    say(a, "見えない");
+    await sleep(500);
+    b.find("header li button").click();
+    say(a, "見える");
+    await until("解除すると届く", () => b.text("#log").includes("見える"));
+    check(!b.text("#log").includes("見えない"), "ブロックした人の文字が出た");
+
+    b.page.location.reload();
+    await new Promise((resolve) => (b.frame.onload = resolve));
+    await until("聞かれずに戻る", () => b.text("summary") === "自分と 1 人" && a.text("summary") === "自分と 1 人");
+    await until("前の文字も戻る", () => b.text("#log").includes("こんにちは"));
+    say(b, "ただいま");
+    await until("戻った後も届く", () => a.text("#log").includes("ただいま"));
+    const seen = b.text("#log");
+    check(seen.split("こんにちは").length === 2, "重複した");
+    check(seen.indexOf("こんにちは") < seen.indexOf("Alice がいます"), "前の文字が、入った知らせより後に出た");
+    // 自分が送った画像も、前の自分からのものとして受け取り直せる。
+    b.find("#log button").click();
+    await until("前の画像も戻る", () => b.find("#log img[alt='絵.png']")?.naturalWidth === 320);
+    // 新しいタブで開き直したときのように、タブごとの記憶だけをなくす。
+    sessionStorage.clear();
+    const again = await openChat("", new URL(copied).hash);
+    check(again.find("dialog input").value === "Bob", "前の名前が入っていない");
+    await sleep(500);
+    check(again.find("dialog"), "確かめる前に入った");
+    again.frame.remove();
+    check(a.find("header").scrollWidth <= 400 && a.find("#compose").scrollWidth <= 400, "横にはみ出した");
+    for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "公開用：TLS で起動したスーパーノードと、書き出したサンプルで、文字が届く"() {
+    if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
+    const a = await openChat("Alice", "", "/built/samples/chat/?");
+    check(a.text("dialog p").includes(new URL(config.publicUrl).host), "接続先が違う");
+    await enter(a);
+    const b = await openChat("Bob", a.page.location.hash, "/built/samples/chat/?");
+    await enter(b);
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+    const voice = await openFrame("/built/samples/voice/?name=Carol" + a.page.location.hash);
+    await until("音声共有も開ける", () => voice.find("dialog[open]"));
+    await enter(voice);
+    fakeMicrophone(voice, async () => new MediaStream([tone(600).track]));
+    voice.find("#talk").click();
+    await until("マイクを使える", () => voice.text("#talk") === "止める");
+    voice.frame.remove();
+    a.find("[name=text]").value = "公開";
+    a.find("#compose").requestSubmit();
+    await until("届く", () => b.text("#log").includes("公開"));
+    for (const c of [a, b]) c.frame.remove();
+    // 中継も、公開用の設定で働くこと。
+    const { rooms: [c, d] } = await openRooms(["C", "D"], TYPES, { supernode: config.publicUrl, relayOnly: true });
+    await c.send("vein.text", { text: "中継" });
+    await until("中継で届く", () => d.got("message").length === 1);
+    return path(c);
+  },
+
+  async "文書：最小のコードが、そのまま動く"() {
+    const a = await openFrame("/hello");
+    await until("リンクが出る", () => a.find("#invite").href);
+    const b = await openFrame(`/hello${new URL(a.find("#invite").href).hash}`);
+    await until("届く", () => {
+      if (b.find("form").onsubmit && !b.text("#log").includes("自分: やあ")) {
+        b.find("[name=text]").value = "やあ";
+        b.find("form").requestSubmit();
+      }
+      return a.text("#log").includes("名無し: やあ");
+    });
+    for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "文書：README と API.md の例が、誤りなく動く"() {
+    const original = console.error;
+    const errors = [];
+    console.error = (...args) => {
+      errors.push(args.map(String).join(" "));
+      original(...args);
+    };
+    const opened = [];
+    const names = ["room", "file", "nodeId", "location", "VeinError", "createRoom", "joinRoom", "describeInvite"];
+    const AsyncFunction = (async () => {}).constructor;
+    let count = 0;
+    for (const doc of ["/README.md", "/API.md"]) {
+      const text = await (await fetch(doc)).text();
+      for (const [, block] of text.matchAll(/```ts\n(.*?)```/gs)) {
+        const code = block.replace(/^import .*$/gm, "").replaceAll("ws://127.0.0.1:8787/", config.main)
+          .replaceAll("(d: any)", "(d)");
+        const { rooms, invite } = await openRooms(["A", "B"]);
+        const example = new AsyncFunction(...names, `{\n${code}\n}`);
+        const here = { hash: invite, origin: location.origin };
+        // 送る側と受ける側の両方を動かすため、2 人とも同じ例を動かす。
+        await Promise.all(rooms.map((room, i) => example(
+          room, new File([noise(1000)], "絵.png", { type: "image/png" }), rooms[1 - i].nodeId, here, VeinError,
+          async (options) => {
+            const created = await createRoom(options);
+            opened.push(created.room);
+            return created;
+          },
+          async (...args) => {
+            const joined = await joinRoom(...args);
+            opened.push(joined);
+            return joined;
+          },
+          describeInvite,
+        )));
+        await sleep(300);
+        for (const room of [...rooms, ...opened.splice(0)]) room.leave();
+        count++;
+      }
+    }
+    console.error = original;
+    const mine = errors.filter((e) => e.startsWith("vein:"));
+    check(mine.length === 0, mine.join());
+    return `${count} 個`;
+  },
+
   async "ファイル：5 MB が全員に届き、進み具合が分かり、文字は待たされない"() {
     const { rooms: [a, b, c] } = await openRooms(["A", "B", "C"]);
     const files = [];
@@ -289,6 +944,11 @@ const tests = {
 
   async "API：大量に送っても、途中で接続が切れても、欠けず順番どおりに届く"() {
     const { rooms: [a, b] } = await openRooms(["A", "B"]);
+    let target;
+    for (const c of connections) {
+      if (c.connectionState === "connected" && (await readPeer(fromBase64Url(c.owner))).nodeId === a.nodeId) target = c;
+    }
+    check(target, "切る接続が見つからない");
     const body = new Uint8Array(10_000);
     const count = 400; // 約 4 MB。送信待ちの上限を超える。
     const sending = (async () => {
@@ -298,13 +958,8 @@ const tests = {
       }
     })();
     await until("届き始める", () => b.got("message").length > 20);
-    let closed = 0;
-    for (const c of connections) {
-      if (c.connectionState !== "connected" || (await readPeer(fromBase64Url(c.owner)))?.nodeId !== a.nodeId) continue;
-      c.close();
-      closed++;
-    }
-    check(closed === 1 && b.got("message").length < count, "送っている途中で切れていない");
+    check(b.got("message").length < count, "切る前に送り終えた");
+    target.close();
     await sending;
     await until("全部届く", () => b.got("message").length >= count, 25000);
     const order = b.got("message").map((m) => new DataView(m.data.buffer, m.data.byteOffset).getUint32(0));
@@ -376,6 +1031,92 @@ const tests = {
     }
   },
 
+  async "後から入っても、去った人の文字と、残った人が持つ画像を受け取れる"() {
+    const { rooms: [a, b], invite } = await openRooms(["Alice", "Bob"]);
+    await a.send("vein.text", { text: "1" });
+    await until("届く", () => b.got("message").length === 1);
+    const image = new File([noise(300_000)], "絵.png", { type: "image/png" });
+    const files = [];
+    b.on("file", (file) => files.push(file));
+    await a.sendFile(image);
+    await until("画像の知らせが届く", () => files.length === 1);
+    await files[0].blob();
+    await b.send("vein.text", { text: "2" });
+    await until("届く", () => a.got("message").length === 1);
+    a.leave();
+    await until("去る", () => b.members.length === 0);
+    await b.send("vein.text", { text: "3" }); // 1 人のときに送ったもの。
+    const late = await joinRoom(invite, { profile: { name: "Late", app: "org.example.test" } });
+    all.push(late);
+    const got = [];
+    late.on("message", ({ from, data, past, at }) => got.push({ name: from.name, text: data.text, past, at }));
+    late.on("file", (file) => got.push(file));
+    const started = performance.now();
+    await until("過去の分が届く", () => got.length === 4);
+    const seconds = (performance.now() - started) / 1000;
+    check(got.map((g) => g.text ?? g.name).join() === "1,絵.png,2,3", `順番が違う: ${got.map((g) => g.text ?? g.name)}`);
+    check(got.map((g) => g.from?.name ?? g.name).join() === "Alice,Alice,Bob,Bob", "名前が違う");
+    check(got.every((g, i) => g.past && g.at <= new Date() && (i === 0 || g.at >= got[i - 1].at)), "時刻が違う");
+    check(await digest(await got[1].blob()) === await digest(image), "画像の中身が違う");
+    await b.send("vein.text", { text: "4" });
+    await until("新しい分も届く", () => got.length === 5);
+    check(got[4].text === "4" && !got[4].past, "新しいものを、過去の分とした");
+    check(b.got("message").length === 1, "いた人に、重複して届いた");
+    return `${seconds.toFixed(1)} 秒`;
+  },
+
+  async "切れたことに気付けない接続も、画面を開くとすぐに作り直す"() {
+    const nodes = await joinMany(3, config.main);
+    await connected(nodes);
+    // 片方の端末が止まったときのように、繋がったまま何も届かなくする。
+    for (const c of connections) {
+      const owner = await readPeer(fromBase64Url(c.owner));
+      if (!nodes.some((n) => n.id === owner.nodeId)) continue;
+      for (const channel of c.channels) if (channel.readyState === "open") channel.send = () => {};
+    }
+    const started = performance.now();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until("気付く", () => nodes.every((n) => n.count("lost") === 2));
+    await until("作り直す", () => nodes.every((n) => n.count("open") === 4));
+    await exchange(nodes);
+    const seconds = (performance.now() - started) / 1000;
+    // 生きている接続は、確かめても切らない。
+    document.dispatchEvent(new Event("visibilitychange"));
+    await sleep(5000);
+    check(nodes.every((n) => n.count("lost") === 2 && n.count("leave") === 0), "生きている接続を切った");
+    return `${seconds.toFixed(1)} 秒`;
+  },
+
+  async "去ったとみなされた後に戻っても、同じ人として、重複も欠けもなく続く"() {
+    const { rooms: [phone, b, c] } = await openRooms(["Phone", "B", "C"], TYPES, { supernode: config.strict });
+    const say = async (n) => {
+      await phone.send("vein.text", { text: `p${n}` });
+      await b.send("vein.text", { text: `b${n}` });
+    };
+    const heard = (room, from) => room.got("message").filter((m) => m.from.name === from).map((m) => m.data.text).join();
+    await say(1);
+    await say(2);
+    await until("届く", () => heard(b, "Phone") === "p1,p2" && heard(phone, "B") === "b1,b2");
+    offline = true;
+    for (const s of sockets) {
+      if (s.publicKey && (await readPeer(fromBase64Url(s.publicKey)))?.nodeId === phone.nodeId) s.close();
+    }
+    await until("去ったとみなされる", () => [b, c].every((r) => r.got("member-leave").length === 1));
+    await say(3);
+    offline = false;
+    const started = performance.now();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until("戻る", () => [b, c].every((r) => r.members.some((m) => m.name === "Phone")));
+    await say(4);
+    const all = (x) => [1, 2, 3, 4].map((n) => x + n).join();
+    await until("続きが届く", () => heard(b, "Phone") === all("p") && heard(c, "Phone") === all("p") && heard(phone, "B") === all("b"));
+    const seconds = (performance.now() - started) / 1000;
+    await sleep(1000);
+    check(heard(c, "Phone") === all("p") && heard(phone, "B") === all("b"), "重複した");
+    check([phone, b, c].every((r) => r.got("gap").length === 0), "失われたと通知された");
+    return `${seconds.toFixed(1)} 秒`;
+  },
+
   async "間に入るだけのスーパーノードなら繋がる（攻撃の試験の前提）"() {
     const nodes = await joinMany(2, config.evil.none);
     await connected(nodes);
@@ -415,16 +1156,34 @@ const tests = {
   "Chrome の 2 人と WebKit の 1 人が、中継だけで繋がる": () => cross(3, config.crossKeys[1], { relayOnly: true }),
 };
 
-const results = await Promise.all(Object.entries(tests)
-  .filter(([name], i) => name.includes(config.only) && i % config.shards === config.shard)
-  .map(async ([name, run]) => {
+/** WebKit には音の出力が要る。画面と一緒に音の出力も眠っていると、音声が全く進まない。 */
+async function audioRuns() {
+  const probe = new AudioContext();
+  probe.resume();
+  for (let i = 0; i < 40 && probe.currentTime === 0; i++) await sleep(50);
+  const runs = probe.currentTime > 0;
+  await probe.close();
+  return runs;
+}
+
+const HEAVY = /ピアリレー|人数の多い|10 人が同時/;
+/** 重い試験だけを数えて分け、同じページに重ならないようにする。 */
+const mine = (heavy) => Object.entries(tests)
+  .filter(([name]) => HEAVY.test(name) === heavy)
+  .filter(([name], i) => i % config.shards === config.shard && name.includes(config.only));
+const runAll = (list) => Promise.all(list.map(async ([name, run]) => {
   const at = performance.now();
   try {
     const note = await run();
     return { name, ok: true, note, seconds: (performance.now() - at) / 1000 };
   } catch (error) {
+    if (/声/.test(name) && !(await audioRuns())) error = "この PC の音の出力が止まっているので、試せない。画面をつけて、やり直す";
     return { name, ok: false, note: String(error), seconds: (performance.now() - at) / 1000 };
   }
 }));
+const results = await runAll(mine(false));
+for (const mesh of all.splice(0)) mesh.leave();
+await fetch("/light-done", { method: "POST" });
+results.push(...(await runAll(mine(true))));
 for (const mesh of all) mesh.leave();
 await fetch("/result", { method: "POST", body: JSON.stringify(results) });

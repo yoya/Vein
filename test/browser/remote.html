@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Vein 相互接続試験</title>
+<style>
+  body { margin: 0; }
+  iframe { width: 100vw; height: 100dvh; border: 0; display: block; }
+</style>
+<iframe></iframe>
+<script type="module">
+// ios.ts からの指示を受けて、枠の中のサンプルを操作する。
+/** 読み直されると、page が変わる。 */
+const who = `${location.search}&page=${crypto.randomUUID()}`;
+const frame = document.querySelector("iframe");
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 指示の中で使えるもの。 */
+const tools = {
+  hidden: 0,
+  frame,
+  find: (selector) => frame.contentDocument.querySelector(selector),
+  text: (selector) => tools.find(selector)?.innerText ?? "",
+  async open(url) {
+    frame.src = url;
+    await new Promise((resolve) => (frame.onload = resolve));
+    // 隠れている窓では描画の合図が来ない。来なくても描くようにする。
+    frame.contentWindow.requestAnimationFrame = (draw) => setTimeout(draw, 16);
+  },
+  say(text) {
+    tools.find("[name=text]").value = text;
+    tools.find("#compose").requestSubmit();
+  },
+  /** 紙の上の場所を、指でなぞったことにする。 */
+  draw(...points) {
+    const canvas = tools.find("canvas");
+    canvas.setPointerCapture = () => {}; // 作り物の操作では、捕まえられない。
+    const box = canvas.getBoundingClientRect();
+    const send = (type, [x, y]) => canvas.dispatchEvent(new frame.contentWindow.PointerEvent(`pointer${type}`, {
+      pointerId: 1, clientX: box.left + (x / 1600) * box.width, clientY: box.top + (y / 1000) * box.height,
+    }));
+    send("down", points[0]);
+    for (const point of points) send("move", point);
+    send("up", points.at(-1));
+  },
+  inked: (x, y) => tools.find("canvas").getContext("2d").getImageData(x, y, 1, 1).data[3] > 200,
+};
+document.addEventListener("visibilitychange", () => (tools.hidden += document.hidden ? 1 : 0));
+
+// 止まっている間に通信が切れることがある。同じ指示が 2 度来ても、1 度だけ行う。
+let last = { id: 0 };
+while (true) {
+  try {
+    const { id, code } = await (await fetch(`/next${who}`)).json();
+    if (id !== last.id) {
+      last = { id };
+      try {
+        last.value = await new Function("t", `return (async () => (${code}))()`)(tools);
+      } catch (error) {
+        last.error = String(error);
+      }
+    }
+    await fetch(`/done${who}`, { method: "POST", body: JSON.stringify(last) });
+  } catch {
+    await sleep(200);
+  }
+}
+</script>
+</html>
