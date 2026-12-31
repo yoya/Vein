@@ -6,16 +6,17 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/home", "samples/chat", "samples/voice", "samples/board", "samples/device"];
+const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice", "samples/board", "samples/device"];
 const LOCAL = '"ws://127.0.0.1:4848/"';
 
 /** 画面の URL と、samples/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
-export const PAGES: Record<string, string> = { "/": "home", "/chat": "chat", "/voice": "voice", "/board": "board", "/device": "device" };
+export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/device": "device" };
 
-/** 前の URL（/samples/chat/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
+/** 前の URL（/chat や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
 export function movedTo(url: string): string | undefined {
+  if (/^\/chat(\?|$)/.test(url)) return url.replace("chat", "");
   const [, page, query] = /^\/samples\/(chat|voice|board|device)\/(?:index\.html)?(\?.*)?$/.exec(url) ?? [];
-  return page && `/${page}${query ?? ""}`;
+  return page && `/${page === "chat" ? "" : page}${query ?? ""}`;
 }
 
 /** 画面を配るときに付ける。ほかのサイトに埋め込まれて、知らずに「入る」を押させられるのも防ぐ。自分自身は、左の欄で選んだルームを重ねるために埋め込む。 */
@@ -26,7 +27,7 @@ export const PAGE_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
-/** 戻り値は、chat.html や samples/chat/chat.js のようなパスと中身の組。入口は index.html。supernode は、ルームを作るときの接続先。 */
+/** 戻り値は、voice.html や samples/chat/chat.js のようなパスと中身の組。チャットは index.html。supernode は、ルームを作るときの接続先。 */
 export async function bundleSamples(supernode: string): Promise<Map<string, string>> {
   const files = new Map<string, string>();
   for (const folder of FOLDERS) {
@@ -38,7 +39,7 @@ export async function bundleSamples(supernode: string): Promise<Map<string, stri
         text = text.replace(/((?:from |import |new URL\()"\.[^"]*|src="[^"]*)\.ts"/g, '$1.js"');
         text = text.replace(LOCAL, () => JSON.stringify(supernode));
       }
-      const page = file === "index.html" && folder.replace("samples/", "").replace("home", "index");
+      const page = file === "index.html" && folder.replace("samples/", "").replace("chat", "index");
       files.set(page ? `${page}.html` : `${folder}/${file.replace(/\.ts$/, ".js")}`, text);
     }
   }

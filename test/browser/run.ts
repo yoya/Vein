@@ -84,8 +84,7 @@ if (canPublish) {
 
 // 切断と再起動の試験は、ほかの試験を巻き込まないよう、ブラウザごとに別のスーパーノードで行う。
 const pages = {
-  "/": new URL("./page.html", import.meta.url),
-  "/home": new URL("../../samples/home/index.html", import.meta.url), // 入口。/ は試験のページが使う。
+  "/tests": new URL("./page.html", import.meta.url), // / はチャットが使う。
   "/page.js": new URL("./page.js", import.meta.url),
   "/README.md": new URL("../../README.md", import.meta.url),
   "/API.md": new URL("../../docs/API.md", import.meta.url),
@@ -122,10 +121,10 @@ for (const { engine, command, args, shard, shards } of launchers) {
       const html = /```html\n(.*?)```/s.exec(await readFile(pages["/API.md"], "utf8"))![1]!;
       response.setHeader("content-type", "text/html; charset=utf-8");
       response.end(html.replace("ws://127.0.0.1:4848/", main.url));
-    } else if (/^\/built\/([a-z-]+|[a-z-]+(\/[a-z-]+)+\.(js|css))(\?|$)/.test(request.url!)) {
+    } else if (/^\/built\/([a-z-]*|[a-z-]+(\/[a-z-]+)+\.(js|css))(\?|$)/.test(request.url!)) {
       // 書き出したものをそのまま、npm run serve と同じ制限を付けて配る。試験の枠に入れることだけは許す。
       response.setHeader("content-security-policy", PAGE_HEADERS["content-security-policy"]);
-      const path = new URL(request.url!, "http://localhost").pathname.replace(/^\/built\/[a-z]+$/, "$&.html");
+      const path = new URL(request.url!, "http://localhost").pathname.replace(/^\/built\/$/, "$&index").replace(/^\/built\/[a-z]+$/, "$&.html");
       const type = { js: "text/javascript", css: "text/css", html: "text/html" }[path.split(".").pop()!];
       response.setHeader("content-type", `${type}; charset=utf-8`);
       response.end(await readFile(join(built, path.slice("/built/".length))));
@@ -153,7 +152,7 @@ for (const { engine, command, args, shard, shards } of launchers) {
     }
   });
   closers.push(() => { server.closeAllConnections(); server.close(); });
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/tests`;
   children.push(spawn(command, [...args, url], { stdio: "ignore" }));
 }
 

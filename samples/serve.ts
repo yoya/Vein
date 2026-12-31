@@ -25,6 +25,6 @@ const config = await startPublic(values.config, async ({ url }) => {
     }
   };
 });
-for (const [name, page] of [["入口", ""], ["チャット", "chat"], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
+for (const [name, page] of [["チャット", ""], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
   console.log(`${name}: ${config.url.replace("wss:", "https:")}${page}`);
 }

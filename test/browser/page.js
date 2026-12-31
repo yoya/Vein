@@ -184,7 +184,7 @@ async function openFrame(url) {
   const text = (selector) => find(selector)?.innerText ?? "";
   return { frame, find, text, page: frame.contentWindow };
 }
-async function openChat(name, hash = "", page = `/chat?supernode=${encodeURIComponent(config.main)}&`) {
+async function openChat(name, hash = "", page = `/?supernode=${encodeURIComponent(config.main)}&`) {
   const chat = await openFrame(`${page}name=${name}${hash}`);
   // 試験では、ファイルを本当には保存しない。
   chat.saved = [];
@@ -768,14 +768,14 @@ const tests = {
     await until("新しい名前で届く", () => /Robert[^]*改名した/.test(a.text("#log")));
     // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
-    const again = await openFrame(`/chat?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
+    const again = await openFrame(`/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
     await until("聞かれずに入る", () => again.text("#me") === "Robert" && a.text("summary") === "自分と 2 人");
     await until("後から入っても、ルーム名が分かる", () => again.text("#room") === "<b>作戦会議</b>");
     again.frame.remove();
     // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
     localStorage.removeItem(`name@${new URL(config.main).host}`);
     sessionStorage.clear();
-    const first = await openChat("", new URL(copied).hash, "/chat?");
+    const first = await openChat("", new URL(copied).hash, "/?");
     check(first.find("dialog input").value === "Robert", "前の名前が入っていない");
     await sleep(500);
     check(first.find("dialog"), "確かめる前に入った");
@@ -1007,30 +1007,34 @@ const tests = {
     again.first.frame.remove();
   },
 
-  async "サンプルの入口：名前を一度だけ聞いてチャットを開く。前の URL の招待でも入れる"() {
+  async "サンプルの URL：/ で名前を一度だけ聞き、そのままチャットに入る。前の URL の招待でも入れる"() {
     localStorage.removeItem(`name@${new URL(config.main).host}`);
     sessionStorage.clear();
     const query = `?supernode=${encodeURIComponent(config.main)}`;
-    const first = await openFrame(`/home${query}`);
+    const first = await openFrame(`/${query}`);
     await until("名前を聞く", () => first.text("dialog label").trim() === "自分の名前");
     first.find("dialog input").value = "Alice";
     first.find("dialog form").requestSubmit();
-    await until("チャットが開き、ルーム名だけを聞く", () => first.page.location.pathname === "/chat" && first.text("dialog label").trim() === "ルーム名");
+    await until("続けて、ルーム名だけを聞く", () => first.text("dialog label").trim() === "ルーム名");
     await enter(first);
-    await until("その名前で入る", () => first.text("#me") === "Alice");
-    const again = await openFrame(`/home${query}`);
-    await until("次からは聞かない", () => again.page.location.pathname === "/chat" && again.text("dialog label").trim() === "ルーム名");
+    await until("その名前で入る", () => first.text("#me") === "Alice" && first.page.location.pathname === "/");
+    const again = await openFrame(`/${query}`);
+    await until("次からは聞かない", () => again.text("dialog label").trim() === "ルーム名");
     again.frame.remove();
-    const old = await openFrame(`/samples/chat/${query}${first.page.location.hash}`);
-    await until("前の URL でも、同じルームに入る", () => old.page.location.pathname === "/chat" && old.text("summary") === "自分と 1 人");
-    for (const c of [first, old]) c.frame.remove();
+    for (const path of ["/chat", "/samples/chat/"]) {
+      const old = await openFrame(`${path}${query}${first.page.location.hash}`);
+      await until(`${path} の招待でも、同じルームに入る`, () => old.page.location.pathname === "/" && old.text("summary") === "自分と 1 人");
+      old.frame.remove();
+      await until("出る", () => first.text("summary") === "まだ自分だけ");
+    }
+    first.frame.remove();
   },
 
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
     const known = await openChat("Alice");
     await enter(known);
     // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
-    const a = await openFrame(`/chat?supernode=${encodeURIComponent(config.main)}`);
+    const a = await openFrame(`/?supernode=${encodeURIComponent(config.main)}`);
     const answer = (value) => {
       a.find("dialog input").value = value;
       a.find("dialog form").requestSubmit();
@@ -1049,7 +1053,7 @@ const tests = {
     for (const c of [known, a]) c.frame.remove();
     // 全員が抜けたルームに、招待で最初に入る。
     sessionStorage.removeItem(`room@${hash}`);
-    const back = await openFrame(`/chat${hash}`);
+    const back = await openFrame(`/${hash}`);
     await until("名前は聞かず、ルーム名を聞く", () => back.text("#me") === "Alice" && back.text("dialog label").startsWith("ルーム名"));
     back.find("dialog input").value = "二回目";
     back.find("dialog form").requestSubmit();
@@ -1060,9 +1064,9 @@ const tests = {
   async "サンプルのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
     const { rooms: [sender], invite } = await openRooms(["送る人"]);
     const hash = invite.slice(invite.indexOf("#"));
-    const a = await openChat("Ann", hash, "/chat?");
+    const a = await openChat("Ann", hash, "/?");
     await enter(a);
-    const b = await openChat("Ben", hash, "/chat?");
+    const b = await openChat("Ben", hash, "/?");
     await enter(b);
     await until("互いに見える", () => sender.members.length === 2 && b.text("summary") === "自分と 2 人");
     const button = (chat, word) => [...chat.frame.contentDocument.querySelectorAll("#log button")].find((x) => x.innerText.includes(word));
@@ -1114,7 +1118,7 @@ const tests = {
     await until("相手のサムネールも消える", () => !b.find("#log img") && b.text("#log").includes("送った人がファイルを消しました"));
     check(!a.find("#log img") && a.text("#log").includes("ファイルを消しました"), "自分の画面に残った");
     check(b.text("#log").includes("メモ.TXT"), "ほかのファイルまで消えた");
-    const late = await openChat("Late", hash, "/chat?");
+    const late = await openChat("Late", hash, "/?");
     if (late.find("dialog")) await enter(late);
     await until("後から入る", () => late.text("#log").includes("メモ.TXT"));
     await sleep(1000);
@@ -1132,10 +1136,10 @@ const tests = {
 
   async "公開用：TLS で起動したスーパーノードと、書き出したサンプルで、文字が届く"() {
     if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
-    const a = await openChat("Alice", "", "/built/chat?");
+    const a = await openChat("Alice", "", "/built/?");
     check(a.text("dialog p").includes(new URL(config.publicUrl).host), "接続先が違う");
     await enter(a);
-    const b = await openChat("Bob", a.page.location.hash, "/built/chat?");
+    const b = await openChat("Bob", a.page.location.hash, "/built/?");
     await enter(b);
     await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
     const voice = await openFrame("/built/voice?name=Carol" + a.page.location.hash);
