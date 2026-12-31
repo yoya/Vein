@@ -19,6 +19,7 @@ import type { Manifest } from "../protocol/file.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
 import type { Invite } from "../protocol/invite.ts";
+import { isPersonKey, provePerson, readPerson } from "../protocol/person.ts";
 import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPrivateRoom, publicRoomId } from "../protocol/room.ts";
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
@@ -56,6 +57,11 @@ export interface Member extends Profile {
   nodeId: string;
   /** その人のアプリが扱える種類。 */
   types: string[];
+  /**
+   * 同じ人のほかの端末や、入り直した後と同じ値になる。確かめ済みで、名前と違って偽れない。
+   * 本人の鍵を使っていない人では undefined。ルームごとに違うので、別のルームの人とは比べられない。
+   */
+  person?: string;
 }
 
 /** 種類ごとの版と、中身の検査。check が false を返したものは、アプリに渡らない。 */
@@ -74,6 +80,8 @@ export interface JoinOptions {
   profile: Profile;
   /** private room で、画面に出すルーム名。64 文字まで。すでに名前のあるルームでは、使われない。 */
   roomName?: string;
+  /** createPersonKey で作った本人の鍵。同じ鍵を使う端末は、同じ人として見える。知られると、なりすまされる。 */
+  person?: string;
   /** アプリが独自に使う種類。名前は、自分が持つドメイン名を逆順にしたもので始める。 */
   types?: Record<string, TypeDefinition>;
   /**
@@ -235,6 +243,8 @@ interface Entry {
   /** 名前が分かる前に届いたもの。 */
   waiting: (() => void)[];
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** 最後に届いた紹介。 */
+  latest?: Content;
 }
 
 export class Room {
@@ -250,6 +260,8 @@ export class Room {
   #left = false;
   #voice!: Voice;
   #myName = "";
+  #roomId = "";
+  #person: string | undefined;
   #roomName: RoomName | undefined;
   #roomNameTimer: ReturnType<typeof setTimeout> | undefined;
   /** 今の自分の名前とルーム名で、紹介を作り直す。 */
@@ -280,6 +292,11 @@ export class Room {
 
   get nodeId(): string {
     return this.#mesh.nodeId;
+  }
+
+  /** 自分の Member.person。鍵を渡していないか、ブラウザが古くて使えなければ undefined。 */
+  get person(): string | undefined {
+    return this.#person;
   }
 
   /** 誰にでも見える一覧に載っているか。 */
@@ -472,14 +489,19 @@ export class Room {
     return Promise.all(ids.map(async (nodeId) => ({ nodeId, path: await this.#mesh.path(nodeId) })));
   }
 
-  async #start(invite: Invite, { profile, roomName, relayOnly, forward }: JoinOptions, list: boolean): Promise<void> {
+  async #start(invite: Invite, { profile, person, roomName, relayOnly, forward }: JoinOptions, list: boolean): Promise<void> {
     this.#myName = checkName(profile.name);
     // 誰かが setRoomName で付けた名前には、必ず負ける。
     if (invite.kind === "public") this.#roomName = { name: invite.roomName, n: 0 };
     else if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };
     if (!isTypeName(profile.app)) throw new VeinError("invalid-data", "アプリの名前が正しくない");
+    if (person !== undefined && !isPersonKey(person)) throw new VeinError("invalid-data", "本人の鍵が正しくない");
     const me = await createIdentity();
     const keys = invite.kind === "public" ? { roomId: await publicRoomId(invite.roomName) } : await openPrivateRoom(invite.roomKey);
+    this.#roomId = keys.roomId;
+    // Ed25519 を使えない古いブラウザでは、証明なしで入る。
+    const proof = person === undefined ? undefined : await provePerson(person, keys.roomId, me.nodeId).catch(() => undefined);
+    this.#person = proof?.key;
     const delivery = new Delivery({
       me,
       roomId: keys.roomId,
@@ -529,7 +551,7 @@ export class Room {
         type: "vein.profile",
         typeVersion: 1,
         format: Format.Json,
-        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, ...(invite.kind === "private" && { room: this.#roomName }) })),
+        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, person: proof, ...(invite.kind === "private" && { room: this.#roomName }) })),
       });
     await this.#introduce();
     this.#mesh = await Mesh.join({
@@ -721,10 +743,19 @@ export class Room {
     });
   }
 
-  #receiveProfile(nodeId: string, content: Content): void {
+  async #receiveProfile(nodeId: string, content: Content): Promise<void> {
     const entry = this.#entries.get(nodeId);
     const profile = readProfile(content);
     if (!entry || !profile) return;
+    entry.latest = content;
+    const { person: proof } = decode(content) as { person?: unknown };
+    // 一度確かめたら、途中で別の人にはならない。
+    if (proof !== undefined && !entry.member.person) {
+      const person = await readPerson(proof, this.#roomId, nodeId);
+      // 確かめている間に、次の紹介が届いたか、去った。
+      if (entry.latest !== content || this.#entries.get(nodeId) !== entry) return;
+      if (person) entry.member.person = person;
+    }
     const roomName = this.kind === "private" ? readRoomName(content) : undefined;
     if (roomName && this.#updateRoomName(roomName)) {
       // 決めた人が去っても残るように、自分の紹介にも載せる。続けて変わっても、送るのは 1 回にする。
@@ -836,7 +867,7 @@ function enable(stream: MediaStream, enabled: boolean): void {
 }
 
 /** 形が正しくなければ undefined。 */
-function readProfile(content: Content): Omit<Member, "nodeId"> | undefined {
+function readProfile(content: Content): Omit<Member, "nodeId" | "person"> | undefined {
   const data = decode(content) as Record<string, unknown> | null | undefined;
   if (typeof data !== "object" || data === null) return undefined;
   const { name, app, types } = data;
