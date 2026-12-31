@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { extname } from "node:path";
+import { PAGES, movedTo } from "../../samples/bundle.ts";
 
 const ROOT = new URL("../../", import.meta.url);
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css" };
@@ -18,8 +19,13 @@ export type Handler = (request: IncomingMessage, response: ServerResponse) => vo
 export function pageListener(pages: Record<string, URL>, handler?: Handler): RequestListener {
   return async (request, response) => {
     try {
-      const path = new URL(request.url ?? "/", "http://localhost").pathname.replace(/^(\/samples\/[a-z]+\/)$/, "$1index.html");
-      if (request.method === "GET" && /^\/(src\/(client|protocol)|samples\/[a-z]+)\/[a-z-]+\.ts$/.test(path)) {
+      const { pathname } = new URL(request.url ?? "/", "http://localhost");
+      const page = !pages[pathname] && Object.hasOwn(PAGES, pathname) && `/samples/${PAGES[pathname]}/`;
+      const path = (page || pathname).replace(/^(\/samples\/[a-z]+\/)$/, "$1index.html");
+      const moved = movedTo(request.url ?? "/");
+      if (moved) {
+        response.writeHead(302, { location: moved }).end();
+      } else if (request.method === "GET" && /^\/(src\/(client|protocol)|samples\/[a-z]+)\/[a-z-]+\.ts$/.test(path)) {
         const source = await readFile(new URL(`.${path}`, ROOT), "utf8");
         response.setHeader("content-type", "text/javascript; charset=utf-8");
         let known = stripped.get(path);

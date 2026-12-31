@@ -142,7 +142,7 @@ async function away(during: () => Promise<void>): Promise<number> {
 async function test(supernode: Supernode): Promise<void> {
   /** 2 台で同じサンプルを開き、同じルームに入る。 */
   const enter = async (sample: string, summary = "自分と 1 人") => {
-    const query = `/samples/${sample}/?supernode=${encodeURIComponent(supernode.url)}&name=`;
+    const query = `/${sample}?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);
     await pc.until("名前の欄が出る", "!!t.find('dialog[open]')");
     await pc.run("t.enter()");
@@ -316,7 +316,7 @@ async function test(supernode: Supernode): Promise<void> {
 
   // 後の試験の人数が変わるので、最後に行う。
   await step("端末の登録：PC で出した URL を iPhone で開くと、チャットで同じ人にまとまる", async () => {
-    await pc.run(`t.open(${JSON.stringify(`/samples/device/?supernode=${encodeURIComponent(supernode.url)}`)})`);
+    await pc.run(`t.open(${JSON.stringify(`/device?supernode=${encodeURIComponent(supernode.url)}`)})`);
     await pc.run(`(() => {
       Object.defineProperty(t.frame.contentWindow.navigator.clipboard, "writeText", { value: async (text) => (t.copied = text) });
       t.find("#step button").click();

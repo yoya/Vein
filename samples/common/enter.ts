@@ -52,6 +52,26 @@ export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } 
   return { mine, others: [...people.values()] };
 }
 
+/** 覚えている自分の名前。known は、その接続先で一度聞いたかどうか。 */
+export function savedName(host: string): { name: string; known: boolean } {
+  const known = localStorage.getItem(`name@${host}`);
+  // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
+  return { name: sessionStorage.getItem("name") || known || localStorage.getItem("name") || "", known: !!known };
+}
+
+function saveName(host: string, name: string): void {
+  for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name);
+  localStorage.setItem(`name@${host}`, name);
+}
+
+/** 自分の名前を聞いて、覚える。 */
+export async function askMyName(ask: Ask, host: string, problem = "", current = savedName(host).name): Promise<string> {
+  const about = `接続先は ${host} です。同じルームの人には、互いの IP アドレスが見えます。名前は、次からは聞きません。`;
+  const name = await ask("サーバーに繋ぐ", about, problem, "自分の名前", current);
+  saveName(host, name);
+  return name;
+}
+
 /**
  * ルームに入れるまで待つ。app はアプリの名前、types は独自の種類。
  * 自分の名前は、初めて繋ぐスーパーノードでだけ聞く。ルーム名は、ルームを作るときに聞く。
@@ -71,15 +91,10 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     // 入ろうとしたときに、同じ理由で失敗し、画面に出る。
   }
   const { host } = new URL(server);
-  const known = localStorage.getItem(`name@${host}`);
-  // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
-  let name = params.get("name") || sessionStorage.getItem("name") || known || localStorage.getItem("name") || "";
-  const remember = (used: string) => {
-    for (const storage of [sessionStorage, localStorage]) storage.setItem("name", used);
-    localStorage.setItem(`name@${host}`, used);
-  };
+  const saved = savedName(host);
+  let name = params.get("name") || saved.name;
   // 初めての接続先には、確かめずに繋がない。招待を開かせるだけで、IP アドレスを知られるため。
-  let askName = !known || params.has("name");
+  let askName = !saved.known || params.has("name");
   // 公開ルームは、見知らぬ人に見えることを確かめる。読み込み直したときは聞かない。
   let warn = publicName !== undefined && !sessionStorage.getItem(`public@${location.hash}`);
   // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
@@ -87,11 +102,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
 
   const { ask, close } = openQuestions();
   for (let problem = ""; ; ) {
-    if (askName) {
-      const about = `接続先は ${host} です。同じルームの人には、互いの IP アドレスが見えます。名前は、次からは聞きません。`;
-      name = await ask("サーバーに繋ぐ", about, problem, "自分の名前", name);
-      remember(name);
-    }
+    if (askName) name = await askMyName(ask, host, problem, name);
     if (!location.hash && roomName === undefined) {
       roomName = await ask("新しいルームを作る", "招待 URL を渡した人だけが入れます。後から入った人には、それまでの会話も見えます。", askName ? "" : problem, "ルーム名");
     }
@@ -114,7 +125,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
       history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
       close();
-      showHeader(room, location.origin + location.pathname + invite, name, remember);
+      showHeader(room, location.origin + location.pathname + invite, name, (next) => saveName(host, next));
       showRoom(room, invite);
       return room;
     } catch (error) {
@@ -127,8 +138,10 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   }
 }
 
+type Ask = (heading: string, text: string, problem?: string, label?: string, value?: string) => Promise<string>;
+
 /** 入る前に、1 つずつ聞く欄。label を省くと、確かめるだけになる。 */
-function openQuestions() {
+export function openQuestions(): { ask: Ask; close: () => void } {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
@@ -142,7 +155,7 @@ function openQuestions() {
   document.body.append(dialog);
   const [title, about, field, submit, alert] = dialog.querySelector("form")!.children as unknown as HTMLElement[];
   const input = dialog.querySelector("input")!;
-  const ask = (heading: string, text: string, problem = "", label?: string, value = "") =>
+  const ask: Ask = (heading, text, problem = "", label, value = "") =>
     new Promise<string>((resolve) => {
       title!.textContent = heading;
       about!.textContent = text;
@@ -218,7 +231,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   const outer = window.name === FRAME ? parent : window;
   const devices = document.createElement("p");
   const register = Object.assign(document.createElement("a"), { target: "_blank", textContent: "ほかの端末も同じ人として登録する" });
-  register.href = `../device/?${new URLSearchParams({ supernode: describeInvite(invite).supernode })}`;
+  register.href = `device?${new URLSearchParams({ supernode: describeInvite(invite).supernode })}`;
   devices.append(register);
   const me = button(name, () =>
     askNewName("自分の名前", name, async (next) => {
@@ -247,9 +260,9 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   };
   // 別のアプリからも、同じルームに入れる。
   const others = document.createElement("nav");
-  for (const [label, folder] of [["チャット", "chat"], ["声", "voice"], ["白板", "board"]] as const) {
-    if (location.pathname.includes(`/${folder}/`)) continue;
-    const href = `../${folder}/${location.hash}`;
+  for (const [label, page] of [["チャット", "chat"], ["声", "voice"], ["白板", "board"]] as const) {
+    if (location.pathname.endsWith(`/${page}`)) continue;
+    const href = page + location.hash;
     others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
   }
   document.querySelector("header")!.replaceChildren(roomName, copy, me, people, others, status);

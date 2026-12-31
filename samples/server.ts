@@ -20,6 +20,6 @@ const supernode = await listenLocal({
 });
 // 画面の既定の接続先は 4848 なので、変えたときだけ伝える。
 const query = values.port === "4848" ? "" : `?supernode=${supernode.url}`;
-for (const [name, folder] of [["チャット", "chat"], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
-  console.log(`${name}: http://127.0.0.1:${values.port}/samples/${folder}/${query}`);
+for (const [name, page] of [["入口", ""], ["チャット", "chat"], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
+  console.log(`${name}: http://127.0.0.1:${values.port}/${page}${query}`);
 }
