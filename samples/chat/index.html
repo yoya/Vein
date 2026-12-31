@@ -9,13 +9,13 @@
   #log li { margin-bottom: 0.75rem; overflow-wrap: anywhere; }
   #log b { font-size: 0.9rem; }
   #log time { color: var(--quiet); font-size: 0.8rem; }
-  #log p { width: fit-content; max-width: 85%; margin: 0.15rem 0 0; padding: 0.5rem 0.9rem; white-space: pre-wrap; border-radius: 0.3rem 1.1rem 1.1rem; background: var(--card); box-shadow: 0 1px 2px #0002; }
+  #log p { width: fit-content; max-width: 85%; margin: 0.15rem 0 0; padding: 0.5rem 0.9rem; white-space: pre-wrap; border-radius: 0.2rem var(--round) var(--round); background: var(--card); box-shadow: 0 1px 2px #0002; }
   #log p:has(img) { padding: 0.4rem; }
   #log .mine { text-align: right; }
-  #log .mine p { margin-left: auto; text-align: left; border-radius: 1.1rem 0.3rem 1.1rem 1.1rem; background: var(--accent); color: var(--on-accent); }
+  #log .mine p { margin-left: auto; text-align: left; border-radius: var(--round) 0.2rem var(--round) var(--round); background: var(--accent); color: var(--on-accent); }
   #log .note { color: var(--quiet); font-size: 0.85rem; text-align: center; }
   /* 高さを決めておくと、画像が現れても表示の位置がずれない。 */
-  #log img { display: block; height: 12rem; max-width: 100%; object-fit: contain; border-radius: 0.6rem; }
+  #log img { display: block; height: 12rem; max-width: 100%; object-fit: contain; border-radius: 0.5rem; }
   #compose { display: flex; gap: 0.5rem; padding: 0.75rem; background: var(--card); border-top: 1px solid var(--line); }
   #compose input[name="text"] { flex: 1; min-width: 0; }
 </style>
