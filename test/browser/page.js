@@ -1498,7 +1498,19 @@ const HEAVY = /ピアリレー|人数の多い|10 人が同時/;
 const mine = (heavy) => Object.entries(tests)
   .filter(([name]) => HEAVY.test(name) === heavy)
   .filter(([name], i) => i % config.shards === config.shard && name.includes(config.only));
+/** サンプルは、名前などの保存先をページの中で共有する。書き換え合わないよう、1 つずつ動かす。 */
+let lastSample = Promise.resolve();
 const runAll = (list) => Promise.all(list.map(async ([name, run]) => {
+  if (name.includes("サンプル")) {
+    const before = lastSample;
+    const { promise, resolve } = Promise.withResolvers();
+    lastSample = promise;
+    await before;
+    return runOne(name, run).finally(resolve);
+  }
+  return runOne(name, run);
+}));
+async function runOne(name, run) {
   const at = performance.now();
   try {
     const note = await run();
@@ -1507,7 +1519,7 @@ const runAll = (list) => Promise.all(list.map(async ([name, run]) => {
     if (/声/.test(name) && !(await audioRuns())) error = "この PC の音の出力が止まっているので、試せない。画面をつけて、やり直す";
     return { name, ok: false, note: String(error), seconds: (performance.now() - at) / 1000 };
   }
-}));
+}
 const results = await runAll(mine(false));
 for (const mesh of all.splice(0)) mesh.leave();
 await fetch("/light-done", { method: "POST" });
