@@ -2,8 +2,10 @@
 :root {
   color-scheme: light dark;
   font: 16px/1.5 system-ui;
-  --accent: light-dark(#0a7847, #3dd18f);
-  --on-accent: light-dark(#fff, #062316);
+  /* 塗り、その上の文字、地の上に置く文字と線。 */
+  --accent: light-dark(#b5e3ce, #7bd9ae);
+  --on-accent: #062316;
+  --accent-ink: light-dark(#217d54, #7bd9ae);
   --back: light-dark(#eff6f3, #101815);
   --card: light-dark(#fff, #1e2a24);
   --line: light-dark(#cbdcd5, #33473e);
@@ -18,13 +20,13 @@ body { margin: 0 auto; max-width: 48rem; height: 100dvh; display: flex; flex-dir
 button, input { font: inherit; }
 button, input:not([type]) { padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: var(--round); background: var(--card); color: inherit; }
 button { cursor: pointer; }
-button:hover { border-color: var(--accent); }
+button:hover { border-color: var(--accent-ink); }
 button:active { transform: scale(0.97); }
 button:disabled { opacity: 0.5; }
 button.main { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input { accent-color: var(--accent); }
-a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+input { accent-color: var(--accent-ink); }
+a { color: var(--accent-ink); }
 
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.5rem; background: var(--card); border-bottom: 1px solid var(--line); }
 header details { position: relative; }
