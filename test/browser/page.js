@@ -841,7 +841,7 @@ const tests = {
     const forget = () => {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("public@")) sessionStorage.removeItem(key);
     };
-    const create = [...a.page.document.querySelectorAll("#rooms > button")].at(-1);
+    const [create, createPrivate] = [...a.page.document.querySelectorAll("#rooms > button")].slice(-2);
     await until("いつもあるルームが、先頭に出る", () => lists(a)[1].querySelector("button")?.textContent === "みんなの広場");
     await until("公開ルームを作れる", () => !create.hidden);
     create.click();
@@ -875,6 +875,20 @@ const tests = {
     a.find("dialog input").value = "Anna";
     a.find("dialog form").requestSubmit();
     await until("ほかのルームの名前も変わる", () => inner(b).querySelector("header li").textContent.includes("Anna"));
+
+    // 非公開ルームを作る。名前も聞かれず、一覧にも出ない。
+    createPrivate.click();
+    check(!a.find("dialog [type=checkbox]"), "一覧に載せる欄が出た");
+    a.find("dialog input").value = "内緒";
+    a.find("dialog form").requestSubmit();
+    await until("非公開ルームに入る", () => pick(a, 0, "内緒") && inner(a)?.querySelector("#room")?.textContent === "内緒");
+    check(!inner(a).querySelector("dialog") && inner(a).defaultView.location.hash.startsWith("#vein="), "何かを聞かれたか、招待がない");
+    const secret = await joinRoom(inner(a).defaultView.location.hash, { profile: { name: "客", app: "org.example.t" } });
+    all.push(secret);
+    await until("招待で入れる", () => secret.roomName === "内緒" && secret.kind === "private");
+    check(!(await listRooms(config.main)).rooms.some((r) => r.name === "内緒"), "一覧に載った");
+    secret.leave();
+    [...lists(a)[0].querySelectorAll("li")].find((li) => li.textContent.includes("内緒")).lastElementChild.click();
 
     // a が別のスーパーノードの private room にも入ると、そこの人に、公開ルームが伝わる。
     const { room, invite } = await createRoom({ supernode: config.mixed, profile: { name: "Host", app: "org.example.t" }, types: { "org.example.rooms": { version: 1, check: Array.isArray } } });

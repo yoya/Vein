@@ -58,9 +58,9 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
   side.innerHTML = "<h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><ul></ul><p></p>";
   const [, mine, , others, note] = side.children as unknown as HTMLElement[];
   const toggle = button("", () => side.classList.toggle("open")); // 狭い画面でだけ見える。
-  const create = button("公開ルームを作る", askNewRoom);
+  const create = button("公開ルームを作る", () => askNewRoom("public"));
   side.prepend(toggle);
-  side.append(create);
+  side.append(create, button("非公開ルームを作る", () => askNewRoom("private")));
   document.body.prepend(side);
 
   const add = (entry: Joined) => {
@@ -175,14 +175,15 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     note!.textContent = !usable ? "このスーパーノードでは、公開ルームを使えません" : rooms.size ? "" : "今はありません";
   }
 
-  function askNewRoom(): void {
+  function askNewRoom(kind: "public" | "private"): void {
+    const isPublic = kind === "public";
     const dialog = document.createElement("dialog");
     dialog.innerHTML = `
       <form>
-        <h1>公開ルームを作る</h1>
-        <p>ルーム名を知っている人は、誰でも入れます。同じ名前のルームがあれば、そこに入ります。</p>
+        <h1>${isPublic ? "公開ルームを作る" : "非公開ルームを作る"}</h1>
+        <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームがあれば、そこに入ります。" : "招待 URL を渡した人だけが入れます。一覧には載りません。"}</p>
         <label>ルーム名 <input required maxlength="64" autocomplete="off"></label>
-        <label><input type="checkbox"> 誰でも見られる一覧に載せる</label>
+        ${isPublic ? '<label><input type="checkbox"> 誰でも見られる一覧に載せる</label>' : ""}
         <button class="main">作る</button>
       </form>`;
     const [name, listed] = dialog.querySelectorAll("input");
@@ -191,7 +192,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
       event.preventDefault();
       dialog.close();
       const server = describeInvite(joined[0]!.invite).supernode;
-      open(`#${new URLSearchParams({ public: name!.value, server, ...(listed!.checked && { list: "1" }) })}`, name!.value);
+      open(`#${new URLSearchParams({ [kind]: name!.value, server, ...(listed?.checked && { list: "1" }) })}`, name!.value);
     };
     dialog.onclose = () => dialog.remove();
     document.body.append(dialog);

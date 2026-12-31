@@ -80,12 +80,13 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   // 開いたままのページで別の招待を開くと、# の後ろだけが変わり、自動では読み込み直されない。
   addEventListener("hashchange", () => location.reload());
 
-  // 左の欄で「公開ルームを作る」を選んだとき。
+  // 左の欄で「公開ルームを作る」か「非公開ルームを作る」を選んだとき。
   const wanted = new URLSearchParams(location.hash.slice(1));
   let server = SUPERNODE;
   let publicName = wanted.get("public") ?? undefined;
+  const privateName = wanted.get("private") ?? undefined;
   try {
-    if (publicName !== undefined) server = new URL(wanted.get("server") ?? SUPERNODE).href;
+    if ((publicName ?? privateName) !== undefined) server = new URL(wanted.get("server") ?? SUPERNODE).href;
     else if (location.hash) ({ supernode: server, roomName: publicName } = describeInvite(location.hash));
   } catch {
     // 入ろうとしたときに、同じ理由で失敗し、画面に出る。
@@ -98,7 +99,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   // 公開ルームは、見知らぬ人に見えることを確かめる。読み込み直したときは聞かない。
   let warn = publicName !== undefined && !sessionStorage.getItem(`public@${location.hash}`);
   // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
-  let roomName = sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
+  let roomName = privateName ?? sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
 
   const { ask, close } = openQuestions();
   for (let problem = ""; ; ) {
@@ -119,8 +120,8 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       if (wanted.has("public")) {
         const list = wanted.has("list");
         ({ room, invite } = await createRoom({ supernode: server, ...options, kind: "public", roomName: publicName!, list }));
-      } else if (invite) room = await joinRoom(invite, { ...options, roomName });
-      else ({ room, invite } = await createRoom({ supernode: SUPERNODE, ...options, roomName }));
+      } else if (invite && privateName === undefined) room = await joinRoom(invite, { ...options, roomName });
+      else ({ room, invite } = await createRoom({ supernode: server, ...options, roomName }));
       if (room.kind === "public") sessionStorage.setItem(`public@${invite}`, "1");
       params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
       history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
