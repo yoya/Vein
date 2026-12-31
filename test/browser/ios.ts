@@ -141,7 +141,7 @@ async function away(during: () => Promise<void>): Promise<number> {
 
 async function test(supernode: Supernode): Promise<void> {
   /** 2 台で同じサンプルを開き、同じルームに入る。 */
-  const enter = async (sample: string) => {
+  const enter = async (sample: string, summary = "自分と 1 人") => {
     const query = `/samples/${sample}/?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);
     await pc.until("名前の欄が出る", "!!t.find('dialog[open]')");
@@ -150,7 +150,7 @@ async function test(supernode: Supernode): Promise<void> {
     await iphone.run(`t.open(${JSON.stringify(`${query}iPhone${hash}`)})`);
     await iphone.until("名前の欄が出る", "!!t.find('dialog[open]')");
     await iphone.run("t.enter()");
-    for (const r of both) await r.until("互いに見える", "t.text('summary') === '自分と 1 人'");
+    for (const r of both) await r.until("互いに見える", `t.text('summary') === '${summary}'`);
   };
   /** 画面に出ている、その言葉で始まる文字。 */
   const said = async (r: Remote, word: string): Promise<string> =>
@@ -312,6 +312,28 @@ async function test(supernode: Supernode): Promise<void> {
     await iphone.until("声が届く", "!!t.find('#people li.on')");
     await pc.run("t.find('#talk').click()");
     await iphone.until("止まる", "!t.find('#people li.on')");
+  });
+
+  // 後の試験の人数が変わるので、最後に行う。
+  await step("端末の登録：PC で出した URL を iPhone で開くと、チャットで同じ人にまとまる", async () => {
+    await pc.run(`t.open(${JSON.stringify(`/samples/device/?supernode=${encodeURIComponent(supernode.url)}`)})`);
+    await pc.run(`(() => {
+      Object.defineProperty(t.frame.contentWindow.navigator.clipboard, "writeText", { value: async (text) => (t.copied = text) });
+      t.find("#step button").click();
+    })()`);
+    await pc.until("QR コードが出る", "!!t.find('canvas')");
+    await pc.run("t.find('#step button').click()");
+    await pc.until("URL をコピーする", "!!t.copied");
+    const { pathname, hash } = new URL(await pc.run("t.copied"));
+    await iphone.run(`t.open(${JSON.stringify(pathname + hash)})`);
+    await iphone.run("t.find('#step button').click()");
+    await iphone.until("数字が出る", "!!t.find('#code')");
+    await pc.until("数字の欄が出る", "!!t.find('form')");
+    await pc.run(`(t.find("form input").value = ${JSON.stringify(await iphone.run("t.text('#code')"))}, t.find("form").requestSubmit())`);
+    for (const r of both) await r.until("登録が終わる", "t.text('#about').startsWith('登録しました')");
+    await enter("chat", "まだ自分だけ（2 台）");
+    await iphone.run("t.say('iPhone の自分から')");
+    await pc.until("自分の発言として届く", "[...t.frame.contentDocument.querySelectorAll('#log .mine')].some((li) => li.innerText.includes('iPhone の自分から'))");
   });
 }
 

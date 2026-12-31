@@ -7,7 +7,7 @@ import { FRAME, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
-const SUPERNODE = params.get("supernode") ?? "ws://127.0.0.1:4848/";
+export const SUPERNODE = params.get("supernode") ?? "ws://127.0.0.1:4848/";
 
 const REASONS: Partial<Record<VeinError["code"], string>> = {
   "invalid-invite": "招待 URL が正しくありません",
@@ -38,6 +38,18 @@ export function explain(error: unknown): string {
 
 export function button(label: string, onclick: () => void): HTMLButtonElement {
   return Object.assign(document.createElement("button"), { type: "button", textContent: label, onclick });
+}
+
+/** 参加者を、人ごとにまとめる。端末の登録をしていない人は、1 台ごとに別の人とみなす。mine は、自分のほかの端末。 */
+export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } {
+  const people = new Map<string, Member[]>();
+  for (const member of room.members) {
+    const id = member.person ?? member.nodeId;
+    people.set(id, [...(people.get(id) ?? []), member]);
+  }
+  const mine = (room.person && people.get(room.person)) || [];
+  if (room.person) people.delete(room.person);
+  return { mine, others: [...people.values()] };
 }
 
 /**
@@ -88,7 +100,9 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     }
     askName = warn = false;
     try {
-      const options = { profile: { name, app }, types: { ...types, ...roomTypes } };
+      // 端末を登録してあれば、ほかの端末と同じ人だと示す。
+      const person = localStorage.getItem("person") ?? undefined;
+      const options = { profile: { name, app }, person, types: { ...types, ...roomTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
@@ -150,7 +164,7 @@ function openQuestions() {
 }
 
 /** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
-function askNewName(label: string, current: string, change: (name: string) => Promise<void>): void {
+function askNewName(label: string, current: string, change: (name: string) => Promise<void>, more?: HTMLElement): void {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
@@ -161,6 +175,7 @@ function askNewName(label: string, current: string, change: (name: string) => Pr
   const input = dialog.querySelector("input")!;
   input.value = current;
   dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
+  if (more) dialog.append(more);
   dialog.onclose = () => dialog.remove();
   dialog.onsubmit = async (event) => {
     event.preventDefault();
@@ -174,6 +189,11 @@ function askNewName(label: string, current: string, change: (name: string) => Pr
   document.body.append(dialog);
   dialog.showModal();
   input.select();
+}
+
+/** 2 台以上のときだけ、台数を出す。 */
+function count(devices: number): string {
+  return devices > 1 ? `（${devices} 台）` : "";
 }
 
 function showHeader(room: Room, invite: string, name: string, remember: (name: string) => void): void {
@@ -196,12 +216,16 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   };
   // 左の欄で開いた、ほかのルームの名前も一緒に変える。
   const outer = window.name === FRAME ? parent : window;
+  const devices = document.createElement("p");
+  const register = Object.assign(document.createElement("a"), { target: "_blank", textContent: "ほかの端末も同じ人として登録する" });
+  register.href = `../device/?${new URLSearchParams({ supernode: describeInvite(invite).supernode })}`;
+  devices.append(register);
   const me = button(name, () =>
     askNewName("自分の名前", name, async (next) => {
       await rename(next);
       remember(next);
       outer.dispatchEvent(new CustomEvent("vein-name", { detail: next }));
-    }),
+    }, devices),
   );
   outer.addEventListener("vein-name", (event) => {
     const next: string = (event as CustomEvent).detail;
@@ -233,16 +257,22 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   const blocked = new Set<string>();
   /** 自分が作成者のとき、抜けたら引き継ぐ人。 */
   let heir: string | undefined;
-  const row = ({ nodeId, name }: Member) => {
+  /** 1 人分。その人の端末すべてに、同じことをする。 */
+  const row = (person: Member[]) => {
     const item = document.createElement("li");
-    const isBlocked = blocked.has(nodeId);
-    item.append(`${name || "名前不明"} `, button(isBlocked ? "ブロックを解除" : "ブロック", () => {
-      if (isBlocked) room.unblock(nodeId);
-      else room.block(nodeId);
-      if (!blocked.delete(nodeId)) blocked.add(nodeId);
+    const ids = person.map((m) => m.nodeId);
+    const name = person[0]!.name || "名前不明";
+    const isBlocked = ids.every((id) => blocked.has(id));
+    item.append(`${name}${count(person.length)} `, button(isBlocked ? "ブロックを解除" : "ブロック", () => {
+      for (const id of ids) {
+        if (isBlocked) room.unblock(id);
+        else room.block(id);
+        if (isBlocked) blocked.delete(id);
+        else blocked.add(id);
+      }
       show();
     }));
-    if (nodeId === room.owner) item.prepend("★ ");
+    if (ids.includes(room.owner!)) item.prepend("★ ");
     if (room.owner === room.nodeId) {
       const manage = (label: string, action: () => void) =>
         button(label, () => {
@@ -254,23 +284,24 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
           show();
         });
       item.append(
-        manage(heir === nodeId ? "引き継ぐ人" : "引き継ぐ人にする", () => {
-          room.setHeir(nodeId);
-          heir = nodeId;
+        manage(ids.includes(heir!) ? "引き継ぐ人" : "引き継ぐ人にする", () => {
+          heir = ids[0]!;
+          room.setHeir(heir);
         }),
         manage("退出させる", () => {
           // 同じ回線の人は、自分も含めて、入り直せなくなる。
-          if (confirm(`${name || "名前不明"} を退出させます。同じ回線からは 1 時間入れません。`)) room.kick(nodeId);
+          if (confirm(`${name} を退出させます。同じ回線からは 1 時間入れません。`)) ids.forEach((id) => room.kick(id));
         }),
       );
     }
     return item;
   };
   const show = () => {
-    const { members } = room;
-    people.firstElementChild!.textContent = members.length ? `自分と ${members.length} 人` : "まだ自分だけ";
+    const { mine, others } = groupPeople(room);
+    const devices = mine.length ? count(mine.length + 1) : "";
+    people.firstElementChild!.textContent = others.length ? `自分${devices}と ${others.length} 人` : `まだ自分だけ${devices}`;
     me.title = room.owner === room.nodeId ? "あなたが作成者です。押すと、名前を変えられます" : "名前を変える";
-    people.lastElementChild!.replaceChildren(...members.map(row));
+    people.lastElementChild!.replaceChildren(...others.map(row));
   };
   room.on("member-join", show);
   room.on("member-leave", show);

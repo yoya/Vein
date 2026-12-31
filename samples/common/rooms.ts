@@ -3,7 +3,7 @@
 
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Room, RoomList } from "../../src/client/index.ts";
-import { button } from "./enter.ts";
+import { button, groupPeople } from "./enter.ts";
 
 export const FRAME = "vein-room";
 const REFRESH = 20_000;
@@ -154,7 +154,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     if (restored) sessionStorage.setItem(`joined@${joined[0]!.invite}`, JSON.stringify(rest));
     toggle.textContent = `☰ ${current?.name ?? ""}`;
     mine!.replaceChildren(...joined.map((entry) => {
-      const count = entry.room ? `${entry.room.members.length + 1} 人` : "入る前";
+      const count = entry.room ? `${groupPeople(entry.room).others.length + 1} 人` : "入る前";
       const choose = button(entry.name, () => select(entry));
       if (entry === current) choose.ariaCurrent = "true";
       const leave = button("×", () => close(entry));

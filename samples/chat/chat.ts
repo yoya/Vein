@@ -1,6 +1,7 @@
 // 文字とファイルのチャット。
 
 import { button, enterRoom, explain } from "../common/enter.ts";
+import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;
 const compose = document.querySelector<HTMLFormElement>("#compose")!;
@@ -8,9 +9,14 @@ const { attach, file: picker, text } = compose.elements as unknown as Record<"at
 
 const room = await enterRoom("org.example.chat");
 
+/** 自分のほかの端末は、自分として見せる。 */
+const isMine = ({ person }: Member) => person !== undefined && person === room.person;
+const addTheirs = (from: Member, content: string, at: Date) =>
+  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at) : addPost(from.name, content, "", at);
+
 // ---- 文字 ----
 
-room.on("message", ({ from, data, at }) => addPost(from.name, data.text, "", at));
+room.on("message", ({ from, data, at }) => addTheirs(from, data.text, at));
 
 compose.onsubmit = async (event) => {
   event.preventDefault();
@@ -80,7 +86,7 @@ const shown = new Map<string, HTMLElement>();
 room.on("file-remove", ({ id }) => shown.get(id)?.replaceChildren("送った人がファイルを消しました"));
 
 room.on("file", (file) => {
-  const post = addPost(file.from.name, "", "", file.at);
+  const post = addTheirs(file.from, "", file.at);
   shown.set(file.id, post);
   if (!isAllowed(file.name)) {
     post.textContent = `${file.name}：この種類のファイルは受け取れません`;
@@ -112,10 +118,10 @@ room.on("file", (file) => {
 
 // ---- 出入り ----
 
-room.on("member-join", ({ name }) => addPost("", `${name} がいます`, "note"));
+room.on("member-join", (member) => addPost("", `${isMine(member) ? "自分のほかの端末" : member.name} がいます`, "note"));
 room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変えました`, "note"));
 room.on("room-rename", ({ name }) => addPost("", `ルーム名は「${name}」です`, "note"));
-room.on("member-leave", ({ name }) => addPost("", `${name} が出ました`, "note"));
+room.on("member-leave", (member) => addPost("", `${isMine(member) ? "自分のほかの端末" : member.name} が出ました`, "note"));
 room.on("gap", ({ from, count }) => addPost("", `${from.name} からの ${count} 件が届きませんでした`, "note"));
 room.on("closed", () => compose.remove());
 

@@ -2,7 +2,7 @@
 
 import { Mesh } from "/src/client/mesh.ts";
 import { fromBase64Url } from "/src/protocol/bytes.ts";
-import { VeinError, createRoom, describeInvite, joinRoom, listRooms } from "/src/client/index.ts";
+import { VeinError, createPersonKey, createRoom, describeInvite, joinRoom, listRooms } from "/src/client/index.ts";
 import { createIdentity, readPeer } from "/src/protocol/identity.ts";
 import { createRoomKey, openPrivateRoom } from "/src/protocol/room.ts";
 import { formatInvite } from "/src/protocol/invite.ts";
@@ -199,6 +199,15 @@ const enter = (chat, roomName = "試験") => until("入る", () => {
   if (input && !input.value) input.value = roomName;
   chat.find("dialog button:enabled")?.click();
 });
+
+/** 枠の中での保存を、枠の中だけに閉じ込め、本人の鍵を差し替える。保存先は、並んで動くほかの試験と共通なので。 */
+function usePerson({ page }, person = null) {
+  const stored = { person };
+  const { getItem } = page.Storage.prototype;
+  page.Storage.prototype.getItem = function (key) { return key in stored ? stored[key] : getItem.call(this, key); };
+  page.Storage.prototype.setItem = (key, value) => void (stored[key] = value);
+  return stored;
+}
 
 /** 1 つを使い回す。多く作ると、重くなる。 */
 let context;
@@ -897,6 +906,68 @@ const tests = {
     await until("退出させられたことが分かる", () => inner(c).querySelector("header [role=status]").textContent.includes("退出させられた"));
     room.leave();
     for (const chat of [a, b, c]) chat.frame.remove();
+  },
+
+  async "本人の鍵：同じ鍵の端末は同じ人に見え、名乗るだけでは同じ人にならない。サンプルでは 1 人にまとまる"() {
+    const person = createPersonKey();
+    const { rooms: [plain], invite } = await openRooms(["Plain"]);
+    const join = (name, more) => joinRoom(invite, { profile: { name, app: "org.example.test" }, types: TYPES, ...more });
+    const [phone, other] = await Promise.all([join("Phone", { person }), join("Phone", { person: createPersonKey() })]);
+    all.push(phone, other);
+    check((await codeOf(join("Bad", { person: "x" }))) === "invalid-data", "壊れた鍵で入れた");
+    const chat = await openChat("Pc", invite);
+    usePerson(chat, person);
+    await enter(chat);
+    await until("そろう", () => [plain, phone, other].every((r) => r.members.length === 3) && chat.text("summary") === "自分（2 台）と 2 人");
+    const seen = (name) => plain.members.filter((m) => m.name === name).map((m) => m.person);
+    check(seen("Pc")[0] && seen("Pc")[0] === phone.person, "同じ鍵なのに、同じ人に見えない");
+    check(seen("Phone").includes(phone.person) && seen("Phone").includes(other.person) && phone.person !== other.person, "名前が同じだけの人と見分けられない");
+    check(plain.person === undefined && phone.members.find((m) => m.name === "Plain").person === undefined, "鍵のない人に ID が付いた");
+    await phone.send("vein.text", { text: "電話から" });
+    await until("自分の発言として出る", () => chat.text("#log .mine").includes("電話から"));
+    chat.frame.remove();
+  },
+
+  async "サンプルの端末の登録：数字を確かめてから鍵を渡し、3 台目がいれば中止する"() {
+    const page = `/samples/device/?supernode=${encodeURIComponent(config.main)}`;
+    const press = (d, label) => [...d.page.document.querySelectorAll("button")].find((b) => b.textContent.includes(label)).click();
+    const begin = async () => {
+      const first = await openFrame(page);
+      const stored = usePerson(first);
+      let url;
+      Object.defineProperty(first.page.navigator.clipboard, "writeText", { value: async (text) => (url = text) });
+      press(first, "端末を足す");
+      await until("QR コードが出る", () => first.find("canvas"));
+      press(first, "URL をコピー");
+      await until("URL をコピーする", () => url);
+      return { first, stored, hash: new URL(url).hash };
+    };
+    const { first, stored, hash } = await begin();
+    const second = await openFrame(`${page}${hash}`);
+    const received = usePerson(second);
+    await sleep(500);
+    check(!first.find("form"), "続けるを押す前に、入った");
+    press(second, "続ける");
+    await until("数字が出る", () => second.find("#code") && first.find("form"));
+    const code = second.text("#code");
+    const answer = (value) => {
+      first.find("input").value = value;
+      first.find("form").requestSubmit();
+    };
+    answer(code === "000000" ? "000001" : "000000");
+    await until("違う数字を断る", () => first.text("[role=alert]").includes("数字が違います"));
+    check(!stored.person && !received.person, "数字を確かめる前に、鍵を渡した");
+    answer(code);
+    await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録しました")));
+    check(stored.person && stored.person === received.person, "同じ鍵にならない");
+    for (const d of [first, second]) d.frame.remove();
+
+    const again = await begin();
+    const options = { profile: { name: "盗み見", app: "org.example.test" } };
+    all.push(await joinRoom(again.hash, options), await joinRoom(again.hash, options));
+    await until("中止する", () => again.first.text("[role=alert]").includes("ほかにも開いた端末がある"));
+    check(!again.first.find("form") && !again.stored.person, "中止した後も、鍵を渡せる");
+    again.first.frame.remove();
   },
 
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
