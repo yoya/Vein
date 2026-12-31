@@ -841,7 +841,7 @@ const tests = {
     const forget = () => {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("public@")) sessionStorage.removeItem(key);
     };
-    const [create, createPrivate] = [...a.page.document.querySelectorAll("#rooms > button")].slice(-2);
+    const [create, createPrivate] = [...a.page.document.querySelectorAll("#rooms > div > button")];
     await until("いつもあるルームが、先頭に出る", () => lists(a)[1].querySelector("button")?.textContent === "みんなの広場");
     await until("公開ルームを作れる", () => !create.hidden);
     create.click();
@@ -871,6 +871,28 @@ const tests = {
     check(!kick(b) && inner(b).querySelector("header li").textContent.startsWith("★"), "作成者でない人にも出たか、作成者が分からない");
     lists(a)[0].querySelector("button").click();
     check(!inner(a), "最初のルームに戻らない");
+    // 見ていない間に届いた分だけを、未読として数える。
+    const badge = (c) => lists(c)[0].querySelector(".badge")?.textContent;
+    const toggle = a.page.document.querySelector("#rooms > button");
+    check(!badge(a), "読んだものが、未読になった");
+    say(inner(b), "見ていない話");
+    say(inner(b), "続き");
+    await until("未読が付く", () => badge(a) === "2" && toggle.textContent === "ルーム一覧 ▾2");
+    check(!badge(b), "自分の発言が、未読になった");
+    pick(a, 0, name).click();
+    check(!badge(a) && inner(a).querySelector("#log").textContent.includes("見ていない話"), "開いても、未読が消えない");
+    // 狭い画面では、ボタンで開くメニューになる。
+    a.frame.width = 390;
+    const shown = () => a.page.getComputedStyle(a.page.document.querySelector("#rooms > div")).visibility === "visible";
+    check(!shown(), "はじめから開いている");
+    toggle.click();
+    check(shown(), "開かない");
+    a.page.document.querySelector("#rooms").click();
+    check(!shown(), "外を押しても閉じない");
+    toggle.click();
+    pick(a, 0, name).click();
+    check(!shown(), "選んでも閉じない");
+    lists(a)[0].querySelector("button").click();
     a.find("#me").click();
     a.find("dialog input").value = "Anna";
     a.find("dialog form").requestSubmit();

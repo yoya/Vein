@@ -1,8 +1,9 @@
-// 左の欄。上に参加中のルーム、下に参加していない公開ルームを並べ、選んだものを見せる。
+// ルームの一覧。上に参加中のルーム、下に参加していない公開ルームを並べ、選んだものを見せる。
+// 広い画面では左の欄に出し続け、狭い画面では上のボタンから開くメニューにする。
 // 2 つ目からのルームは、同じページを <iframe> で重ねて開く。だから各サンプルは、1 つのルームだけを考えればよい。
 
 import { describeInvite, listRooms } from "../../src/client/index.ts";
-import type { JoinOptions, Room, RoomList } from "../../src/client/index.ts";
+import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";
 import { button, groupPeople } from "./enter.ts";
 
 export const FRAME = "vein-room";
@@ -34,6 +35,8 @@ interface Joined {
   room?: Room;
   invite: string;
   name: string;
+  /** 見ていない間に届いた、文字とファイルの数。 */
+  unread: number;
   /** 最初のルームは、このページ自身に出ている。 */
   frame: HTMLIFrameElement | undefined;
 }
@@ -55,12 +58,25 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
 
   const side = document.createElement("aside");
   side.id = "rooms";
-  side.innerHTML = "<h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><ul></ul><p></p>";
-  const [, mine, , others, note] = side.children as unknown as HTMLElement[];
-  const toggle = button("", () => side.classList.toggle("open")); // 狭い画面でだけ見える。
+  side.innerHTML = "<div><h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><ul></ul><p></p></div>";
+  const menu = side.firstElementChild!;
+  const [, mine, , others, note] = menu.children as unknown as HTMLElement[];
+  /** 狭い画面でだけ使う。広い画面では、いつも出ている。 */
+  const openMenu = (open: boolean) => {
+    side.classList.toggle("open", open);
+    toggle.ariaExpanded = String(open);
+  };
+  const toggle = button("", () => openMenu(!side.classList.contains("open")));
+  side.onclick = ({ target }) => target === side && openMenu(false); // メニューの外を押した。
+  side.onkeydown = ({ key }) => {
+    if (key !== "Escape" || !side.classList.contains("open")) return;
+    openMenu(false);
+    toggle.focus();
+  };
+  const isReading = (entry: Joined) => entry === current && !document.hidden;
   const create = button("公開ルームを作る", () => askNewRoom("public"));
   side.prepend(toggle);
-  side.append(create, button("非公開ルームを作る", () => askNewRoom("private")));
+  menu.append(create, button("非公開ルームを作る", () => askNewRoom("private")));
   document.body.prepend(side);
 
   const add = (entry: Joined) => {
@@ -73,12 +89,12 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     frame.title = name;
     frame.src = `${location.pathname}${location.search}${hash}`;
     document.body.append(frame);
-    add({ invite: hash, name, frame });
+    add({ invite: hash, name, unread: 0, frame });
   };
   function select(entry: Joined): void {
     current = entry;
     for (const { frame } of joined) frame?.classList.toggle("shown", frame === entry.frame);
-    side.classList.remove("open");
+    openMenu(false);
     show();
   }
   const close = (entry: Joined) => {
@@ -102,6 +118,14 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     room.on("member-join", show);
     room.on("member-leave", show);
     room.on("closed", show);
+    const count = ({ past, from }: { past: boolean; from: Member }) => {
+      const isMine = from.person !== undefined && from.person === room.person; // 自分のほかの端末。
+      if (past || isMine || isReading(entry)) return;
+      entry.unread++;
+      show();
+    };
+    room.on("file", count);
+    room.on("message", (message) => message.type === "vein.text" && count(message));
     room.on("value", ({ type, from, data }) => {
       if (type !== KNOWN) return;
       for (const { invite, members } of data as Known[]) {
@@ -152,14 +176,17 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     // 読み込み直しても、同じルームに戻れるように。
     const rest = joined.slice(1).filter((e) => e.room).map(({ invite, name }) => ({ invite, name }));
     if (restored) sessionStorage.setItem(`joined@${joined[0]!.invite}`, JSON.stringify(rest));
-    toggle.textContent = `☰ ${current?.name ?? ""}`;
+    if (current && isReading(current)) current.unread = 0;
+    toggle.textContent = "ルーム一覧 ▾";
+    const total = joined.reduce((sum, { unread }) => sum + unread, 0);
+    if (total > 0) toggle.append(badge(total));
     mine!.replaceChildren(...joined.map((entry) => {
       const count = entry.room ? `${groupPeople(entry.room).others.length + 1} 人` : "入る前";
       const choose = button(entry.name, () => select(entry));
       if (entry === current) choose.ariaCurrent = "true";
       const leave = button("×", () => close(entry));
       leave.ariaLabel = leave.title = `${entry.name} から出る`;
-      return row(choose, count, leave);
+      return row(choose, ...(entry.unread > 0 ? [badge(entry.unread)] : []), count, leave);
     }));
     const rooms = new Map<string, { members: number; from?: string }>(told);
     for (const list of lists.values()) for (const { invite, members } of list.rooms) rooms.set(invite, { members });
@@ -199,20 +226,32 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     dialog.showModal();
   }
 
-  const first: Joined = { invite: firstInvite, name: "", frame: undefined };
+  const first: Joined = { invite: firstInvite, name: "", unread: 0, frame: undefined };
   add(first);
   enter(first, firstRoom, firstInvite);
   for (const { invite, name } of JSON.parse(sessionStorage.getItem(`joined@${firstInvite}`) ?? "[]")) open(invite, name);
   restored = true;
   select(first);
   setInterval(() => document.hidden || refresh(), REFRESH);
-  document.addEventListener("visibilitychange", () => document.hidden || refresh());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    show(); // 見えたので、未読を消す。
+    void refresh();
+  });
 }
 
 function row(...content: (HTMLElement | string)[]): HTMLElement {
   const item = document.createElement("li");
   item.append(...content);
   return item;
+}
+
+function badge(count: number): HTMLElement {
+  const mark = document.createElement("span");
+  mark.className = "badge";
+  mark.textContent = count > 99 ? "99+" : String(count);
+  mark.ariaLabel = `未読 ${count} 件`;
+  return mark;
 }
 
 function isLocal(invite: string): boolean {
