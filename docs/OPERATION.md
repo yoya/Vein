@@ -183,7 +183,7 @@ server {
 | `nodes` | 同時に参加できる人数の合計 | 300 |
 | `relayMbps` | 中継の合計の上限 | 200 |
 | `publicRooms` | 公開ルームを使わせるか | `false` |
-| `publicList` | 公開ルームの一覧を使わせるか。`publicRooms` も要る | `false` |
+| `publicList` | 公開ルームの一覧を使わせるか。`publicRooms` も要る。`true` にすると、「みんなの広場」がいつも一覧に出る。なくすには `hiddenRooms` か `closedRooms` に書く | `false` |
 | `closedRooms` | 閉鎖する公開ルームの名前。例 `["広場"]` | なし |
 | `hiddenRooms` | 一覧から外す公開ルームの名前。入ることはできる | なし |
 | `deniedIps` | 接続を断る IP アドレス。例 `["198.51.100.7", "2001:db8:1:2::/64"]` | なし |

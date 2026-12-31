@@ -304,7 +304,7 @@ export class Room {
     return this.#mesh.listed;
   }
 
-  /** public room の作成者の nodeId。private room にはいない。入った直後は、まだ undefined のことがある。 */
+  /** public room の作成者の nodeId。private room と、いつもあるルームにはいない。入った直後は、まだ undefined のことがある。 */
   get owner(): string | undefined {
     return this.#mesh.owner;
   }

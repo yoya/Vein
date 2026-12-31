@@ -9,7 +9,8 @@ import { WebSocketServer } from "ws";
 import { MAX_MESSAGE_SIZE } from "../protocol/messages.ts";
 import { clientIp } from "./client-ip.ts";
 import type { PublicConfig } from "./config.ts";
-import { Hub, PUBLIC_ROOM_LIMITS } from "./hub.ts";
+import { publicRoomId } from "../protocol/room.ts";
+import { Hub, PUBLIC_ROOM_LIMITS, STANDING_ROOM } from "./hub.ts";
 import type { HubLimits } from "./hub.ts";
 import { listenTurn } from "./turn.ts";
 import type { TurnListener, TurnServer } from "./turn.ts";
@@ -50,7 +51,7 @@ export async function listenLocal(options: LocalOptions): Promise<Supernode> {
     turn: turn.server,
     turnUrls: turnUrls(host, turn.port),
     servers: [`ws://localhost:${port}/`, `ws://${host}:${port}/`, ...(options.extraServers ?? [])],
-    limits: { perIp: null, publicRooms: PUBLIC_ROOM_LIMITS, ...options.limits },
+    limits: { perIp: null, publicRooms: { ...PUBLIC_ROOM_LIMITS, standing: await standingRoom() }, ...options.limits },
   });
   return serve(server, hub, turn, `ws://${host}:${port}/`, (request) => clientIp(request, undefined), options.onRequest);
 }
@@ -85,11 +86,14 @@ export async function listenPublic(
     limits: { totalRate: (config.relayMbps * 1_000_000) / 8 },
   });
   await listen(server, config.host, config.port, turn);
+  const publicRooms = config.publicRooms
+    ? { ...PUBLIC_ROOM_LIMITS, list: config.publicList, ...(config.publicList && { standing: await standingRoom() }) }
+    : null;
   const hub = new Hub({
     turn: turn.server,
     turnUrls: turnUrls(config.turnName, turn.port),
     servers: [url],
-    limits: { nodes: config.nodes, publicRooms: config.publicRooms ? { ...PUBLIC_ROOM_LIMITS, list: config.publicList } : null },
+    limits: { nodes: config.nodes, publicRooms },
   });
   const supernode = serve(server, hub, turn, url, (request) => clientIp(request, proxies), onRequest);
 
@@ -113,6 +117,10 @@ export async function listenPublic(
       return supernode.close();
     },
   };
+}
+
+async function standingRoom(): Promise<{ id: string; name: string }> {
+  return { id: await publicRoomId(STANDING_ROOM), name: STANDING_ROOM };
 }
 
 function turnUrls(host: string, port: number): string[] {

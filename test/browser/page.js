@@ -842,6 +842,7 @@ const tests = {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("public@")) sessionStorage.removeItem(key);
     };
     const create = [...a.page.document.querySelectorAll("#rooms > button")].at(-1);
+    await until("いつもあるルームが、先頭に出る", () => lists(a)[1].querySelector("button")?.textContent === "みんなの広場");
     await until("公開ルームを作れる", () => !create.hidden);
     create.click();
     a.find("dialog input").value = name;

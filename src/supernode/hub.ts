@@ -53,7 +53,12 @@ export interface PublicRoomLimits {
   /** 1 つの IP からの上限。perIp が null なら使わない。listed は、一覧に載せられる数。 */
   perIp: { connections: number; joinsPerMinute: number; listed: number };
   relay: Rates;
+  /** 誰もいなくても一覧に出すルーム。作成者はいない。 */
+  standing?: { id: string; name: string };
 }
+
+/** 誰も作らなくても、一覧に出すルームの名前。 */
+export const STANDING_ROOM = "みんなの広場";
 
 export const PUBLIC_ROOM_LIMITS: PublicRoomLimits = {
   roomMembers: 50,
@@ -113,7 +118,7 @@ interface Room {
   admissionHash: Buffer | undefined;
   /** 一覧に載せる名前と、載せた人の IP。 */
   listed: { name: string; ip: string } | undefined;
-  /** public room だけ。退出させられる人と、その人が指名した、引き継ぐ人。 */
+  /** public room だけ。いつもあるルームにはいない。退出させられる人と、その人が指名した、引き継ぐ人。 */
   owner: string | undefined;
   heir: string | undefined;
   /** 退出させた人。そのとき切れていた人にも、戻ったときに伝える。伝えないと、直接の接続が残る。 */
@@ -284,6 +289,9 @@ export class Hub {
     const { roomId, publicKey, proof, signature } = message;
     const list = message.public?.list;
     if (message.public && this.#moderation.closedRooms.has(roomId)) return session.fail("closed");
+    const standing = publicRooms?.standing;
+    // private room が同じ番号を先に取ると、誰も入れなくなる。
+    if (!message.public && roomId === standing?.id) return session.fail("denied");
     if (list !== undefined && (await publicRoomId(list)) !== roomId) return session.fail("bad-request");
     const peer = await readPeer(fromBase64Url(publicKey)!);
     const parts = joinParts(session.challenge, roomId, message.server);
@@ -313,12 +321,13 @@ export class Hub {
       participant = { member: { nodeId, publicKey, ...(proof !== undefined && { proof }) }, ip, session: undefined, lostAt: undefined };
     }
     if (!room) {
-      const listed = list !== undefined && publicRooms!.list && this.#canList(ip) ? { name: list, ip } : undefined;
+      const isStanding = roomId === standing?.id;
+      const listed = !isStanding && list !== undefined && publicRooms!.list && this.#canList(ip) ? { name: list, ip } : undefined;
       room = {
         id: roomId,
         admissionHash,
         listed,
-        owner: message.public && nodeId,
+        owner: message.public && !isStanding ? nodeId : undefined,
         heir: undefined,
         kicked: new Set(),
         participants: new Map(),
@@ -344,7 +353,8 @@ export class Hub {
       members: others.map((p) => p.member),
       turn: this.#turnAccess(room, nodeId),
       topology: room.topology.get(nodeId),
-      ...(room.owner !== undefined && { owner: room.owner, listed: room.listed !== undefined && !this.#moderation.hiddenRooms.has(roomId) }),
+      ...(message.public && { listed: (room.listed !== undefined || roomId === standing?.id) && !this.#moderation.hiddenRooms.has(roomId) }),
+      ...(room.owner !== undefined && { owner: room.owner }),
     });
     for (const id of room.kicked) session.send({ type: "member-leave", nodeId: id });
     if (isNew) {
@@ -386,13 +396,18 @@ export class Hub {
     return { urls: this.#options.turnUrls, ...this.#options.turn.issue(room.id, node, rates) };
   }
 
-  /** 人数の多い順。 */
+  /** いつもあるルームを先頭に、残りは人数の多い順。 */
   #list(): { open: boolean; rooms: ListedRoom[] } {
     const rooms: ListedRoom[] = [];
     for (const { id, listed, participants } of this.#rooms.values()) {
       if (listed && !this.#moderation.hiddenRooms.has(id)) rooms.push({ name: listed.name, members: participants.size });
     }
     rooms.sort((a, b) => b.members - a.members);
+    const { closedRooms, hiddenRooms } = this.#moderation;
+    const standing = this.#limits.publicRooms?.standing;
+    if (standing && !closedRooms.has(standing.id) && !hiddenRooms.has(standing.id)) {
+      rooms.unshift({ name: standing.name, members: this.#rooms.get(standing.id)?.participants.size ?? 0 });
+    }
     return { open: this.#limits.publicRooms !== null, rooms: rooms.slice(0, MAX_LISTED_ROOMS) };
   }
 

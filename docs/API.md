@@ -275,7 +275,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 |---|---|
 | `createRoom({ supernode, …入るときの指定 })` | ルームを作って入り、`{ room, invite }` を返す。`invite` は `#vein=…` の形で、どのページの URL の後ろにも付けられる |
 | `createRoom({ supernode, kind: "public", roomName, list, … })` | 公開ルームを作る。ルーム名を知っていれば誰でも入れ、同じ名前のルームがあればそこに入る。`list` を `true` にすると `listRooms` に載る。省けば載らない。見知らぬ人に IP アドレスが見え、スーパーノードの運用者は会話を見ることができる |
-| `listRooms(supernode)` | ルームに入らずに `{ open, rooms }` を返す。`open` は公開ルームを使えるか。`rooms` の各項目は `{ name, members, invite }` で、`invite` を `joinRoom` に渡せる |
+| `listRooms(supernode)` | ルームに入らずに `{ open, rooms }` を返す。先頭は、誰もいなくても載る「みんなの広場」で、`members` は 0 のこともある。`open` は公開ルームを使えるか。`rooms` の各項目は `{ name, members, invite }` で、`invite` を `joinRoom` に渡せる |
 | `joinRoom(invite, 入るときの指定)` | 招待 URL の全体か `#vein=…` の部分を渡して入り、`Room` を返す |
 | `describeInvite(invite)` | 接続せずに `{ kind, supernode, roomName, exposesIpToStrangers }` を返す。`roomName` は公開ルームだけ |
 | `createPersonKey()` | 本人の鍵（文字列）を作る。端末に保存し、次からも同じものを渡す |
@@ -316,7 +316,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `mic.release()` | 話すのをやめてマイクを閉じる。順番を待っていれば、待つのをやめる |
 | `mic.on`、`mic.waiting`、`mic.full` | 声を送っているか。話す順番（1 なら次、待っていなければ 0）。話している人がいっぱいか |
 | `block(nodeId)`、`unblock(nodeId)` | その人から届くものを、アプリに渡さない。相手には分からない。入り直すと別の ID になるので、効かなくなる |
-| `owner` | 公開ルームの作成者の ID。招待制のルームでは `undefined` |
+| `owner` | 公開ルームの作成者の ID。招待制のルームと「みんなの広場」では `undefined` |
 | `kick(nodeId)` | 公開ルームの作成者だけ。退出させる。相手には `closed`（`banned`）で伝わり、同じ IP アドレスからは 1 時間入れない。同じ回線のほかの人も入れなくなる。回線を変えた人は防げない |
 | `setHeir(nodeId)` | 公開ルームの作成者だけ。自分が抜けたときに引き継ぐ人を決める。決めなければ、一番長くいる人になる |
 | `on(イベント名, 関数)` | イベントを受け取る。戻り値の関数を呼ぶと、受け取るのをやめる |

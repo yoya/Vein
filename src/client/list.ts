@@ -9,11 +9,11 @@ const TIMEOUT = 10_000;
 export interface RoomList {
   /** このスーパーノードで、public room を使えるか。 */
   open: boolean;
-  /** 人数の多い順。invite は joinRoom に渡せる。 */
+  /** いつもあるルームが先頭で、残りは人数の多い順。members は 0 のこともある。invite は joinRoom に渡せる。 */
   rooms: { name: string; members: number; invite: string }[];
 }
 
-/** 作った人が一覧に載せると決めた public room だけが返る。 */
+/** いつもあるルームと、作った人が一覧に載せると決めた public room だけが返る。 */
 export function listRooms(supernode: string): Promise<RoomList> {
   const { promise, resolve, reject } = Promise.withResolvers<RoomList>();
   const socket = new WebSocket(supernode);

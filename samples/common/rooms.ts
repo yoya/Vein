@@ -137,7 +137,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     }));
     for (const [invite, { at }] of told) if (Date.now() - at > 3 * REFRESH) told.delete(invite);
     // 教えるのは、招待した人だけの private room の中で、一覧に載っているものだけ。人から聞いたものは、また教えない。
-    const known = [...lists.values()].flatMap(({ rooms }) => rooms.map(({ invite, members }) => ({ invite, members })));
+    const known = [...lists.values()].flatMap(({ rooms }) => rooms.filter((r) => r.members > 0).map(({ invite, members }) => ({ invite, members })));
     for (const { room } of joined) {
       try {
         if (room?.kind === "private" && known.length > 0) room.publish(KNOWN, known.slice(0, MAX_KNOWN));

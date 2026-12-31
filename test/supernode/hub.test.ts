@@ -336,6 +336,39 @@ async function list(env: Env) {
   return m;
 }
 
+test("いつもあるルームは、誰もいなくても一覧の先頭に出て、作成者がおらず、private room に番号を取られない", async () => {
+  const standing = { id: await publicRoomId("みんなの広場"), name: "みんなの広場" };
+  const env = setup({ publicRooms: { ...PUBLIC_ROOM_LIMITS, standing } });
+  const rooms = async () => (await list(env)).rooms.map((r) => `${r.name} ${r.members}`);
+  assert.deepEqual(await rooms(), ["みんなの広場 0"]);
+  await enterPublic(env, "人気", { list: "人気" });
+  assert.deepEqual(await rooms(), ["みんなの広場 0", "人気 1"]);
+
+  const squat = env.connect();
+  await squat.send(await joinMessage(squat.challenge(), { ...(await newRoom()), roomId: standing.id }, await createIdentity()));
+  assert.equal(reason(squat.last()), "denied");
+
+  const a = await enterPublic(env, standing.name, { list: standing.name });
+  const b = await enterPublic(env, standing.name);
+  for (const c of [a, b]) {
+    const welcome = c.got.find((m) => m.type === "welcome") as { listed?: boolean; owner?: string };
+    assert.deepEqual([welcome.listed, welcome.owner], [true, undefined]);
+  }
+  await a.send({ type: "kick", nodeId: b.me.nodeId });
+  assert.equal(b.state.closed, false, "人を退出させた");
+  assert.deepEqual(await rooms(), ["みんなの広場 2", "人気 1"]);
+  await a.send({ type: "leave" });
+  assert.ok(!b.types().includes("owner"), "残った人が作成者になった");
+  await b.send({ type: "leave" });
+  assert.deepEqual(await rooms(), ["みんなの広場 0", "人気 1"], "空になったら消えた");
+
+  const rules = { closedRooms: new Set<string>(), hiddenRooms: new Set<string>(), deniedIps: new BlockList() };
+  for (const key of ["closedRooms", "hiddenRooms"] as const) {
+    env.hub.moderate({ ...rules, [key]: new Set([standing.id]) });
+    assert.deepEqual(await rooms(), ["人気 1"], `${key} が効かない`);
+  }
+});
+
 test("public room は、許した場合だけ使え、作った人が載せたものだけが、人数の多い順に一覧に出る", async () => {
   const off = setup();
   assert.equal(reason((await enterPublic(off, "広場")).last()), "public-off");
