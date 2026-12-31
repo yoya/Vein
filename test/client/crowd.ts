@@ -96,11 +96,11 @@ export class Crowd {
       for (const b of this.net.nodes) {
         if (a === b) continue;
         const got = a.messages.filter((m) => m.from === b.id).map((m) => m.body);
-        // 入ったときにまだ途中を流れていたものは、届いてもよい。
+        // 続けて人が入ると、入ったばかりの隣から古い始点を引き継ぎ、少し前の分から届く（DESIGN.md の 7.4）。途中が欠けてはいけない。
         const all = this.sent.get(b)!;
         const first = all.findIndex((s) => s.body === got[0]);
         const joined = this.joinedAt.get(a)!;
-        const expected = all.filter((s, i) => s.at > joined || (s.at > joined - 5000 && first >= 0 && i >= first));
+        const expected = all.filter((s, i) => s.at > joined || (s.at > joined - 10_000 && first >= 0 && i >= first));
         assert.deepEqual(got, expected.map((s) => s.body));
       }
     }
