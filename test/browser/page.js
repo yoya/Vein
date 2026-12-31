@@ -857,6 +857,15 @@ const tests = {
     const b = await openChat("Ben");
     await enter(b);
     await until("参加していない公開ルームに出る", () => pick(b, 1, name));
+    const search = (text) => {
+      b.find("#rooms input").value = text;
+      b.find("#rooms input").dispatchEvent(new Event("input"));
+      return [...lists(b)[1].querySelectorAll("button")].map((x) => x.textContent);
+    };
+    check(search("広場　ﾐﾝﾅ").join() === "みんなの広場", "かなや全角の違いで、探せない");
+    check(search(name.slice(3).toUpperCase()).join() === name, "名前の一部で、探せない");
+    check(search("どこにもない").length === 0 && b.find("#rooms p").textContent.startsWith("見つかりません"), "見つからないと分からない");
+    check(search(" ").includes(name), "空の検索で、全部に戻らない");
     forget();
     pick(b, 1, name).click();
     await until("確かめる", () => inner(b)?.querySelector("dialog[open]"));

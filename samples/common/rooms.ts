@@ -58,9 +58,11 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
 
   const side = document.createElement("aside");
   side.id = "rooms";
-  side.innerHTML = "<div><h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><ul></ul><p></p></div>";
+  side.innerHTML = "<div><h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><input placeholder='名前で検索' aria-label='公開ルームを検索' autocomplete='off'><ul></ul><p></p></div>";
   const menu = side.firstElementChild!;
-  const [, mine, , others, note] = menu.children as unknown as HTMLElement[];
+  const [, mine, , , others, note] = menu.children as unknown as HTMLElement[];
+  const search = menu.querySelector("input")!;
+  search.oninput = () => show();
   /** 狭い画面でだけ使う。広い画面では、いつも出ている。 */
   const openMenu = (open: boolean) => {
     side.classList.toggle("open", open);
@@ -95,6 +97,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     current = entry;
     for (const { frame } of joined) frame?.classList.toggle("shown", frame === entry.frame);
     openMenu(false);
+    search.value = "";
     show();
   }
   const close = (entry: Joined) => {
@@ -191,7 +194,9 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     const rooms = new Map<string, { members: number; from?: string }>(told);
     for (const list of lists.values()) for (const { invite, members } of list.rooms) rooms.set(invite, { members });
     for (const { invite } of joined) rooms.delete(invite);
-    others!.replaceChildren(...[...rooms].map(([invite, { members, from }]) => {
+    const words = foldName(search.value).split(/\s+/);
+    const found = [...rooms].filter(([invite]) => words.every((word) => foldName(describeInvite(invite).roomName!).includes(word)));
+    others!.replaceChildren(...found.map(([invite, { members, from }]) => {
       const { roomName, supernode } = describeInvite(invite);
       const choose = button(roomName!, () => open(invite, roomName!));
       choose.title = `接続先: ${new URL(supernode).host}`;
@@ -199,7 +204,10 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     }));
     const usable = lists.get(describeInvite(joined[0]!.invite).supernode)?.open;
     create.hidden = !usable;
-    note!.textContent = !usable ? "このスーパーノードでは、公開ルームを使えません" : rooms.size ? "" : "今はありません";
+    search.hidden = !usable && rooms.size === 0;
+    note!.textContent = found.length > 0 && usable ? ""
+      : search.value.trim() ? "見つかりません。一覧に載っていないルームには、「公開ルームを作る」で同じ名前を入れると入れます"
+      : usable ? "今はありません" : "このスーパーノードでは、公開ルームを使えません";
   }
 
   function askNewRoom(kind: "public" | "private"): void {
@@ -252,6 +260,11 @@ function badge(count: number): HTMLElement {
   mark.textContent = count > 99 ? "99+" : String(count);
   mark.ariaLabel = `未読 ${count} 件`;
   return mark;
+}
+
+/** 全角と半角、大文字と小文字、ひらがなとカタカナの違いを無視して探すための形。 */
+function foldName(name: string): string {
+  return name.normalize("NFKC").toLowerCase().replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)).trim();
 }
 
 function isLocal(invite: string): boolean {
