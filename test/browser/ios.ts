@@ -59,7 +59,7 @@ class Remote {
     this.#tab ??= query.get("tab") ?? "";
     if (this.#tab !== (query.get("tab") ?? "")) return;
     const page = query.get("page")!;
-    if (this.#page && this.#page !== page) this.#command?.done({ error: "ブラウザがページを捨てて、読み直した" });
+    if (this.#page && this.#page !== page) this.#command?.done({ error: `ブラウザがページを捨てて、読み直した（${query.get("how")}）` });
     this.#page = page;
     this.#waiting = response;
     this.#give();

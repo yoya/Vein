@@ -11,7 +11,7 @@
 <script type="module">
 // ios.ts からの指示を受けて、枠の中のサンプルを操作する。
 /** 読み直されると、page が変わる。 */
-const who = `${location.search}&page=${crypto.randomUUID()}`;
+const who = `${location.search}&page=${crypto.randomUUID()}&how=${performance.getEntriesByType("navigation")[0].type}`;
 const frame = document.querySelector("iframe");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
