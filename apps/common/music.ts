@@ -157,7 +157,7 @@ export class Player {
     const controls = document.createElement("div");
     controls.append(this.#listen, this.#pause, this.#skip, add);
     const note = document.createElement("small");
-    note.textContent = `曲と再生する所は、全員で共通です。曲のファイルは、聴く人に送られ${this.#isBox ? "ます" : "、チャットにも出ます"}。ほかの人に送ってよい曲だけを足してください。全員がルームを出ると消えます。`;
+    note.textContent = `曲と再生する所は、全員で共通です。曲のファイルは、聴く人に送られ${this.#isBox ? "ます" : "、チャットにも出ます"}。ほかの人に送ってよい曲だけを足してください。${this.#isBox ? "置いた人" : "全員"}がルームを出ると消えます。`;
     this.panel.className = "music";
     this.panel.append(this.#title, controls, loudness, this.#songs, problem, note, picker);
     players.add(this);
@@ -244,8 +244,9 @@ export class Player {
     this.onDraw();
   }
 
+  /** 使わなくなった一覧の曲は、鳴らさない。中身を捨てた後に、集め直し続けることになる。 */
   get #now() {
-    return this.#source && nowPlaying(this.#source.list, this.#room.now());
+    return this.#source && sources.has(this.#source) ? nowPlaying(this.#source.list, this.#room.now()) : undefined;
   }
 
   #edit(change: (list: Playlist, time: number) => Playlist): void {

@@ -15,7 +15,10 @@ function check(value, what) {
   if (!value) throw new Error(what);
 }
 
+/** 最後に待ったこと。終わらない試験が、どこで止まったかを知るため。 */
+let lastWait = "";
 async function until(what, condition, ms = 15000) {
+  lastWait = what;
   const end = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > end) throw new Error(`${ms / 1000} 秒以内に起きない: ${what}`);
@@ -899,7 +902,19 @@ const tests = {
     await plain.send(TYPE, box); // 遅れて届いた、古い知らせ。
     await sleep(500);
     check(a.text("#box") === "♪ 置く" && b.box.paused, "片付けたものが戻った");
-    for (const x of [a, b, chat]) x.frame.remove();
+
+    // 置いた人が去ると、ほかの人の所からも消える。遅れて届いても、出ない。
+    b.find("#box").click();
+    choose(b.page, b.find("#box-panel [type=file]"), [wav(b.page, "置き土産.wav", 60)]);
+    await until("ほかの人にも聞こえる", () => !a.box.paused && !b.box.paused);
+    const left = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
+    check(plain.members.find((m) => m.name === "Ben").nodeId === left.by, "置いた人が違う");
+    b.frame.remove();
+    await until("置いた人が去ると消える", () => a.box.paused && a.text("#box") === "♪ 置く" && a.bgm.volume === loud);
+    await plain.send(TYPE, left);
+    await sleep(500);
+    check(a.box.paused, "去った人の箱が戻った");
+    for (const x of [a, chat]) x.frame.remove();
 
     // 公開ルームでも、「聴く」を押さずに聞こえる。BGM は押すまで鳴らない。
     const { invite: open2 } = await openRooms(["Plain"], TYPES, { kind: "public", roomName: `箱 ${Math.random()}` });
@@ -2204,6 +2219,8 @@ async function audioRuns() {
   return runs;
 }
 
+/** 1 つの試験の上限（ミリ秒）。1 つが終わらないと、ほかの試験の結果も届かなくなる。 */
+const LIMIT = 70_000;
 const HEAVY = /ピアリレー|人数の多い|10 人が同時/;
 /** 重い試験だけを数えて分け、同じページに重ならないようにする。 */
 const mine = (heavy) => Object.entries(tests)
@@ -2224,7 +2241,10 @@ const runAll = (list) => Promise.all(list.map(async ([name, run]) => {
 async function runOne(name, run) {
   const at = performance.now();
   try {
-    const note = await run();
+    const note = await Promise.race([
+      run(),
+      sleep(LIMIT).then(() => { throw new Error(`${LIMIT / 1000} 秒で終わらない。最後に待ったこと：${lastWait}`); }),
+    ]);
     return { name, ok: true, note, seconds: (performance.now() - at) / 1000 };
   } catch (error) {
     if (/声/.test(name) && !(await audioRuns())) error = "この PC の音の出力が止まっているので、試せない。画面をつけて、やり直す";

@@ -29,23 +29,27 @@ export interface Box {
   y: number;
   z: number;
   yaw: number;
+  /** 置いた人の nodeId。この人がルームにいる間だけ出す。前の版では付かないので、なければいつも出す。 */
+  by?: string;
   /** 片付けた。遅れて届いた古い知らせから、戻ってこないようにする。 */
   gone?: true;
   list: Playlist;
 }
 
 export function isBox(data: unknown): data is Box {
-  const { id, x, y, z, yaw, gone, list } = (data ?? {}) as Partial<Box>;
+  const { id, x, y, z, yaw, by, gone, list } = (data ?? {}) as Partial<Box>;
   return typeof id === "string" && /^[\w-]{1,40}$/.test(id) && [x, y, z, yaw].every(Number.isFinite) &&
-    Math.hypot(x!, z!) <= RADIUS + 1 && y! >= 0 && y! <= MAX_Y && (gone === undefined || gone === true) && isPlaylist(list);
+    Math.hypot(x!, z!) <= RADIUS + 1 && y! >= 0 && y! <= MAX_Y && (by === undefined || (typeof by === "string" && /^[\w-]{1,64}$/.test(by))) &&
+    (gone === undefined || gone === true) && isPlaylist(list);
 }
 
-/** 届く順番によらず、全員が同じ箱になる。場所は変えられず、片付けたら戻らない。 */
+/** 届く順番によらず、全員が同じ箱になる。場所と置いた人は変えられず、片付けたら戻らない。 */
 export function mergeBoxes(a: Box, b: Box): Box {
-  const key = ({ x, y, z, yaw }: Box) => JSON.stringify([x, y, z, yaw]);
-  const { id, x, y, z, yaw } = key(a) >= key(b) ? a : b;
-  if (a.gone || b.gone) return { id, x, y, z, yaw, gone: true, list: { songs: [], gone: [] } };
-  return { id, x, y, z, yaw, list: mergePlaylists(a.list, b.list) };
+  const key = ({ x, y, z, yaw, by = "" }: Box) => JSON.stringify([by, x, y, z, yaw]);
+  const { id, x, y, z, yaw, by } = key(a) >= key(b) ? a : b;
+  const fixed = { id, x, y, z, yaw, ...(by !== undefined && { by }) };
+  if (a.gone || b.gone) return { ...fixed, gone: true, list: { songs: [], gone: [] } };
+  return { ...fixed, list: mergePlaylists(a.list, b.list) };
 }
 
 export const boxTypes: NonNullable<JoinOptions["types"]> = { [BOX]: { version: 1, check: isBox } };
@@ -65,17 +69,33 @@ export class Boxes {
     room.on("message", ({ type, data }) => type === BOX && this.#set(data));
     room.on("member-join", ({ nodeId, types }) => {
       if (isGiver(room, nodeId, types, BOX)) for (const box of this.#all.values()) this.#send(box, nodeId);
+      this.#refresh();
     });
+    room.on("member-leave", () => this.#refresh());
   }
 
   /** 置いてあるもの。 */
   get placed(): Placed[] {
-    return [...this.#all.values()].filter((box) => !box.gone);
+    return [...this.#all.values()].filter((box) => this.#isHere(box));
+  }
+
+  /** 置いた人がいない間は、消えたことにする。再接続の間だけいなく見えることもあるので、gone にはしない。入り直すと nodeId が変わり、もう戻らない。 */
+  #isHere({ by, gone }: Box): boolean {
+    return !gone && (by === undefined || by === this.#room.nodeId || this.#room.members.some((m) => m.nodeId === by));
+  }
+
+  /** 出ている箱だけを、曲を使うものとして数える。 */
+  #refresh(): void {
+    for (const box of this.#all.values()) {
+      if (this.#isHere(box)) sources.add(box);
+      else sources.delete(box);
+    }
+    updatePlayers();
   }
 
   put(x: number, y: number, z: number, yaw: number): void {
     const round = (value: number) => Math.round(value * 100) / 100;
-    const box: Box = { id: crypto.randomUUID(), x: round(x), y: round(y), z: round(z), yaw: round(yaw), list: { songs: [], gone: [] } };
+    const box: Box = { id: crypto.randomUUID(), x: round(x), y: round(y), z: round(z), yaw: round(yaw), by: this.#room.nodeId, list: { songs: [], gone: [] } };
     this.#set(box);
     this.#send(box);
   }
@@ -131,7 +151,7 @@ export class Boxes {
     if (box) Object.assign(box, mergeBoxes(box, next));
     else {
       if (this.#all.size >= MAX_KEPT) {
-        const old = [...this.#all.values()].find((b) => b.gone);
+        const old = [...this.#all.values()].find((b) => !this.#isHere(b));
         if (!old) return; // 際限なく置かせない。
         this.#all.delete(old.id);
       }
@@ -144,14 +164,12 @@ export class Boxes {
       };
       this.#all.set(next.id, (box = placed));
     }
-    if (box.gone) sources.delete(box);
-    else sources.add(box);
-    updatePlayers();
+    this.#refresh();
   }
 
   #send({ id }: Box, to?: string): void {
-    const { x, y, z, yaw, gone, list } = this.#all.get(id)!;
-    this.#room.send(BOX, { id, x, y, z, yaw, ...(gone && { gone }), list }, { to }).catch(() => {}); // 自分か相手が去った。
+    const { x, y, z, yaw, by, gone, list } = this.#all.get(id)!;
+    this.#room.send(BOX, { id, x, y, z, yaw, ...(by !== undefined && { by }), ...(gone && { gone }), list }, { to }).catch(() => {}); // 自分か相手が去った。
   }
 }
 
