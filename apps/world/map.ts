@@ -1,7 +1,8 @@
-// 町の地図。小さいときは自分の周り、開いたときは町の全体と名前を出す。上はいつも同じ向き。
+// 地図。小さいときは自分の周り、開いたときは全体と名前を出す。上はいつも同じ向き。
 
 import type { Pose } from "./avatar.ts";
-import { RADIUS, plan } from "./town.ts";
+import { RADIUS } from "./land.ts";
+import type { Land } from "./land.ts";
 
 /** 地図に出す人。 */
 export interface Mark {
@@ -12,18 +13,21 @@ export interface Mark {
 
 /** 小さい地図に入る範囲の半径。 */
 const AROUND = 28;
-/** 町の全体の半径。砂浜まで入れる。 */
+/** 全体の半径。砂浜まで入れる。 */
 const WHOLE = RADIUS + 8;
-const PLACES = [["噴水", 0, 5.5], ["舞台", 0, -29], ["時計", 11, -13]] as const;
 
-/** 真上から見た町。低いものから順に塗る。 */
-const ground = document.createElement("canvas");
-ground.width = ground.height = 1024;
-{
+const grounds = new Map<Land, HTMLCanvasElement>();
+/** 真上から見た地形。低いものから順に塗る。 */
+function groundOf(land: Land): HTMLCanvasElement {
+  const done = grounds.get(land);
+  if (done) return done;
+  const ground = document.createElement("canvas");
+  grounds.set(land, ground);
+  ground.width = ground.height = 1024;
   const paint = ground.getContext("2d")!;
   paint.scale(ground.width / (2 * WHOLE), ground.width / (2 * WHOLE));
   paint.translate(WHOLE, WHOLE);
-  const things = plan.map((thing) => ({ ...thing, top: thing.at[1] + thing.size[1] / 2 })).sort((a, b) => a.top - b.top);
+  const things = land.plan.map((thing) => ({ ...thing, top: thing.at[1] + thing.size[1] / 2 })).sort((a, b) => a.top - b.top);
   for (const { shape, at: [x, , z], size: [w, , d], color, yaw, top } of things) {
     paint.save();
     paint.translate(x, z);
@@ -36,10 +40,11 @@ ground.width = ground.height = 1024;
     paint.fill();
     paint.restore();
   }
+  return ground;
 }
 
 /** 地図を描く。look はカメラの向き、hearing は声が届く距離。 */
-export function drawMap(canvas: HTMLCanvasElement, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[]): void {
+export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[]): void {
   const size = canvas.clientWidth;
   const dots = Math.round(size * devicePixelRatio);
   if (canvas.width !== dots || canvas.height !== dots) canvas.width = canvas.height = dots;
@@ -49,9 +54,9 @@ export function drawMap(canvas: HTMLCanvasElement, open: boolean, me: Pose, look
   const place = (x: number, z: number) => [size / 2 + (x - center.x) * scale, size / 2 + (z - center.z) * scale] as const;
 
   paint.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-  paint.fillStyle = "#59adbd";
+  paint.fillStyle = `rgb(${land.sea.map((c) => Math.round(c * 255)).join()})`;
   paint.fillRect(0, 0, size, size);
-  paint.drawImage(ground, ...place(-WHOLE, -WHOLE), 2 * WHOLE * scale, 2 * WHOLE * scale);
+  paint.drawImage(groundOf(land), ...place(-WHOLE, -WHOLE), 2 * WHOLE * scale, 2 * WHOLE * scale);
 
   const disc = (x: number, y: number, r: number, fill: string, line: string) => {
     paint.beginPath();
@@ -75,7 +80,7 @@ export function drawMap(canvas: HTMLCanvasElement, open: boolean, me: Pose, look
 
   const [x, y] = place(me.x, me.z);
   disc(x, y, hearing * scale, "#ffffff2e", "#fffb");
-  if (open) for (const [name, px, pz] of PLACES) write(name, ...place(px, pz), "600 12px");
+  if (open) for (const [name, px, pz] of land.places) write(name, ...place(px, pz), "600 12px");
 
   for (const { pose, name, near } of marks) {
     let [px, py] = place(pose.x, pose.z);

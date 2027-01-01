@@ -134,7 +134,8 @@ interface Buffers {
 export class Painter {
   readonly #canvas: HTMLCanvasElement;
   readonly #gl: WebGL2RenderingContext;
-  readonly #sky: Vec;
+  /** 空の色。遠くのものも、この色に近づく。 */
+  sky: Vec;
   #main!: WebGLProgram;
   #shadow!: WebGLProgram;
   #target!: WebGLFramebuffer;
@@ -150,7 +151,7 @@ export class Painter {
     if (!gl) throw new Error("WebGL2 を使えない");
     this.#canvas = canvas;
     this.#gl = gl;
-    this.#sky = sky;
+    this.sky = sky;
     this.#prepare();
     // スマートフォンでは、画面を離れている間に、描画の道具を取り上げられることがある。
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
@@ -185,12 +186,12 @@ export class Painter {
     this.#view = multiply(perspective(width / height), lookAt(eye, target));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
-    gl.clearColor(...this.#sky, 1);
+    gl.clearColor(...this.sky, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.#main);
     this.#matrix(this.#main, "view", this.#view);
     this.#matrix(this.#main, "sun", sun);
-    for (const [name, value] of [["eye", eye], ["sky", this.#sky], ["light", SUN]] as const) {
+    for (const [name, value] of [["eye", eye], ["sky", this.sky], ["light", SUN]] as const) {
       gl.uniform3fv(gl.getUniformLocation(this.#main, name), value as Vec & Float32List);
     }
     this.#drawAll();

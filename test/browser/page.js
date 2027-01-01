@@ -786,6 +786,36 @@ const tests = {
     b.leave();
   },
 
+  async "アプリの 3D の地形：誰かが選ぶと全員が替わり、後から入った人にも、1 人で読み込み直しても同じ"() {
+    const page = `/world?supernode=${encodeURIComponent(config.main)}`;
+    const a = await openFrame(`${page}&name=Alice`);
+    await enter(a);
+    await until("街から始まる", () => a.find("#land").value === "town" && a.find("#land").options.length === 5);
+    const pick = (app, land) => {
+      app.find("#land").value = land;
+      app.find("#land").dispatchEvent(new app.page.Event("change"));
+    };
+    pick(a, "forest");
+    check(a.text("#log").includes("地形を「森」に変えました"), a.text("#log"));
+    const invite = a.page.location.hash;
+    const join = async (name) => {
+      const app = await openFrame(`${page}&name=${name}${invite}`);
+      await until("入る画面が出る", () => app.find("dialog[open]"));
+      await enter(app);
+      return app;
+    };
+    const b = await join("Bob");
+    await until("後から入った人にも伝わる", () => b.find("#land").value === "forest");
+    pick(b, "moon");
+    await until("先にいた人にも伝わる", () => a.find("#land").value === "moon" && a.text("#log").includes("Bob が地形を「月面」に変えました"));
+    b.frame.remove();
+    await until("1 人に戻る", () => a.text("summary") === "まだ自分だけ");
+    a.page.location.reload();
+    await new Promise((resolve) => (a.frame.onload = resolve));
+    await until("読み込み直しても残る", () => a.find("#land").value === "moon");
+    a.frame.remove();
+  },
+
   async "アプリのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {
     const a = await openChat("Alice");
     await enter(a);

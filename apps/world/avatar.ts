@@ -3,7 +3,7 @@
 import { animalOf, drawAnimal } from "./animal.ts";
 import { place } from "./draw.ts";
 import type { Parts, Vec } from "./draw.ts";
-import { RADIUS } from "./town.ts";
+import { RADIUS } from "./land.ts";
 
 /** 全員に送る、自分の様子。 */
 export interface Pose {

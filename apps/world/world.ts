@@ -1,4 +1,4 @@
-// 3D の町を歩いて、近くの人と声で、全員と文字で話す。
+// 3D の地形を歩いて、近くの人と声で、全員と文字で話す。
 // 全員には粗い位置（毎秒 1 回）、近くの人には細かい位置（毎秒 10 回）と声を送る。誰が近いかは、自分で決める。
 
 import { enterRoom, explain, iconOf, showName } from "../common/enter.ts";
@@ -8,10 +8,12 @@ import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
 import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
+import { LANDS, choose, isChoice, isNewer, landOf } from "./lands.ts";
+import type { Choice } from "./lands.ts";
 import { drawMap } from "./map.ts";
-import { drawClock, floorAt, isInside, pushOut, town } from "./town.ts";
 
 const POSE = "org.example.world.pose";
+const LAND = "org.example.world.land";
 /** setNear で選べる人数。 */
 const MAX_NEAR = 8;
 /** 声が届く距離。これより少し遠くから、近くの人として繋いでおく。 */
@@ -23,13 +25,11 @@ const HURRY = 6.5;
 const HURRY_AFTER = 1;
 const HURRY_IN = 0.5;
 const RUN = 9;
-const GRAVITY = 20;
 /** この間、様子が届かない人は消す。ブロックした人も、届かなくなるので消える。 */
 const LOST = 10_000;
 const BUBBLE = 8000;
 /** カメラからこの距離までの人は、細部も描く。 */
 const FINE = 14;
-const SKY: Vec = [0.72, 0.87, 0.93];
 
 const get = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const view = get("#view");
@@ -37,14 +37,18 @@ const scene = get<HTMLCanvasElement>("#scene");
 const talk = get<HTMLButtonElement>("#talk");
 const hue = get<HTMLInputElement>("#hue");
 const animal = get<HTMLSelectElement>("#animal");
+const landMenu = get<HTMLSelectElement>("#land");
 const log = get("#log");
 
-const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
+const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose }, [LAND]: { version: 1, check: isChoice } });
+
+let choice: Choice = { land: "town", n: 0 };
+let land = landOf(choice.land);
 
 let painter: Painter | undefined;
 try {
-  painter = new Painter(scene, SKY);
-  painter.setFixed(town);
+  painter = new Painter(scene, land.sky);
+  painter.setFixed(land.parts);
 } catch (error) {
   console.error(error);
   write("このブラウザでは、3D を表示できません（WebGL2 が要ります）。文字と声は使えます");
@@ -95,6 +99,57 @@ function remove(nodeId: string): void {
   people.get(nodeId)?.label.remove();
   people.delete(nodeId);
 }
+
+// ---- 地形 ----
+
+/** 1 人だけのときに読み込み直しても、選んだ地形を残す。 */
+const LAND_KEY = `land@${location.hash}`;
+
+/** 新しければ使い、全員を始めの場所に戻す。使ったら true。 */
+function useLand(next: Choice): boolean {
+  if (!isNewer(next, choice)) return false;
+  const before = land;
+  choice = next;
+  sessionStorage.setItem(LAND_KEY, next.land);
+  land = landOf(next.land);
+  landMenu.value = next.land; // 知らない地形なら、空欄になる。
+  if (land === before) return true;
+  if (painter) {
+    painter.sky = land.sky;
+    painter.setFixed(land.parts);
+  }
+  const angle = Math.random() * Math.PI * 2;
+  rising = 0;
+  look.yaw = angle;
+  mine.pose = { ...mine.pose, x: Math.sin(angle) * 7, y: 0, z: Math.cos(angle) * 7, yaw: angle };
+  return true;
+}
+async function shareLand(id: string): Promise<void> {
+  const next = choose(id, choice);
+  useLand(next);
+  try {
+    await room.send(LAND, next);
+  } catch (error) {
+    write(`地形を伝えられませんでした: ${explain(error)}`);
+  }
+}
+landMenu.append(...Object.entries(LANDS).map(([id, { name }]) => new Option(name, id)));
+landMenu.onchange = () => {
+  void shareLand(landMenu.value);
+  write(`地形を「${LANDS[landMenu.value]!.name}」に変えました`);
+  scene.focus(); // すぐに歩けるように。
+};
+room.on("message", ({ from, type, data, past }) => {
+  if (type !== LAND || !useLand(data) || past || data.handed) return;
+  const name = Object.hasOwn(LANDS, data.land) ? `「${LANDS[data.land]!.name}」` : "この版にないもの（街を表示します。読み込み直すと見られることがあります）";
+  write(`${from.name || "名前不明"} が地形を${name}に変えました`, from);
+});
+// 過去のメッセージからも伝わるが、多いと古いものから消える。ID が最も小さい 1 人が、今の地形を渡す。
+room.on("member-join", ({ nodeId: to, types }) => {
+  const others = room.members.filter((m) => m.nodeId !== to && m.types.includes(LAND));
+  if (choice.n === 0 || !types.includes(LAND) || others.some((m) => m.nodeId < room.nodeId)) return;
+  room.send(LAND, { ...choice, handed: true }, { to }).catch(() => {}); // 渡す前に去った。
+});
 
 // ---- 位置を送る ----
 
@@ -274,7 +329,7 @@ scene.onblur = () => keys.clear();
 
 function jump(): void {
   const { x, y, z } = mine.pose;
-  if (y - floorAt(x, y, z) < 0.01) rising = 7;
+  if (y - land.floorAt(x, y, z) < 0.01) rising = 7;
 }
 function act(name: Pose["act"]): void {
   mine.pose = { ...mine.pose, act: mine.pose.act === name ? "" : name };
@@ -354,12 +409,12 @@ function walk(seconds: number): void {
     const speed = ((keys.has("run") ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
-    ({ x, z } = pushOut(x + dx * speed, y, z + dz * speed));
+    ({ x, z } = land.pushOut(x + dx * speed, y, z + dz * speed));
     yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
     if (act === "dance") act = "";
   }
-  const floor = floorAt(x, y, z);
-  rising -= GRAVITY * seconds;
+  const floor = land.floorAt(x, y, z);
+  rising -= land.gravity * seconds;
   y += rising * seconds;
   if (y <= floor) {
     // 段差は、滑らかに上る。
@@ -379,13 +434,13 @@ function draw(time: number): void {
     x + Math.sin(look.yaw) * Math.cos(look.pitch) * far, y + 1.3 + Math.sin(look.pitch) * far, z + Math.cos(look.yaw) * Math.cos(look.pitch) * far,
   ];
   let far = 1;
-  while (far < look.far && !isInside(...at(far + 0.3))) far += 0.3;
+  while (far < look.far && !land.isInside(...at(far + 0.3))) far += 0.3;
   parts.clear();
   const eye = at(Math.min(far, look.far));
   for (const { avatar } of [me, ...people.values()]) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
-  drawClock(parts, new Date());
+  land.moving?.(parts, new Date());
   painter!.draw({ eye, target }, parts);
 
   for (const person of [me, ...people.values()]) {
@@ -430,7 +485,9 @@ function frame(time: number): void {
   if (covered) return;
   if (painter) draw(time);
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
-  drawMap(mapCanvas, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
+  drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
 }
+const remembered = sessionStorage.getItem(LAND_KEY);
+if (room.isFirst && remembered && remembered !== choice.land) void shareLand(remembered);
 scene.focus();
 requestAnimationFrame(frame);
