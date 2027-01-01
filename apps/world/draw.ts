@@ -1,5 +1,5 @@
 // 箱・球・筒・円錐を並べるだけの、小さな 3D の描画。WebGL2 を直接使う。影は、太陽から見た奥行きの絵を先に描いて付ける。
-// 漫画風では、影を網点にし、少し太らせた裏側を墨で塗って輪郭線にする。背景には、手で塗ったようなむらを付ける。
+// 見た目は古い漫画風。影を網点にし、少し太らせた裏側を墨で塗って輪郭線にする。背景には、手で塗ったようなむらを付ける。
 // 座標は、x が右、y が上、z が手前。長さの単位はメートル。
 
 export type Vec = readonly [number, number, number];
@@ -16,10 +16,7 @@ const SHADOW_SIZE = 2048;
 const SHADOW_RANGE = 32;
 const FOV = 1;
 
-/** 画風。並びは、シェーダーの style の値。 */
-export const STYLES = ["plain", "comic", "mono"] as const;
-export type Style = (typeof STYLES)[number];
-/** 紙の色。漫画風では、全体にこの色が掛かる。 */
+/** 紙の色。全体に掛かる。 */
 const PAPER: Vec = [1, 0.965, 0.87];
 /** 網点の間隔。CSS の画素。 */
 const DOT = 4.5;
@@ -167,7 +164,6 @@ layout(location=1) in vec3 normal;
 layout(location=2) in mat4 model;
 layout(location=6) in vec4 color;
 uniform mat4 view;
-uniform float bloom;
 out vec3 place, facing;
 void main() {
   vec4 world = model * vec4(at, 1.0);
@@ -180,7 +176,7 @@ void main() {
   world.xyz += (model[0].xyz * out1.x + model[1].xyz * out1.y + model[2].xyz * out1.z) * wide;
   facing = mat3(model) * (normal / (size * size));
   place = world.xyz;
-  gl_Position = small < 0.09 || far > 90.0 || color.a * bloom > 0.95 ? vec4(0.0, 0.0, 2.0, 1.0) : view * world;
+  gl_Position = small < 0.09 || far > 90.0 || color.a > 0.95 ? vec4(0.0, 0.0, 2.0, 1.0) : view * world;
 }`;
 const OUTLINE_FRAGMENT = `#version 300 es
 precision highp float;
@@ -236,7 +232,6 @@ in vec3 place, facing, lit;
 in vec4 paint;
 uniform vec3 eye, sky, light, paper;
 uniform float cell, sketch;
-uniform int style;
 uniform sampler2D shade;
 out vec4 result;
 /** 影でない割合。GPU の比べる機能（sampler2DShadow）は、iPhone のシミュレーターで、すべて影になるので使わない。 */
@@ -269,20 +264,11 @@ vec3 comic(float sun) {
   vec2 p = abs(facing.y) > 0.6 * length(facing) ? place.xz : vec2(place.x + place.z, place.y * 1.5);
   p = vec2(p.x + p.y, p.y - p.x) * vec2(1.1, 3.4);
   float blank = smoothstep(0.5, 0.64, scribble(p)) * sketch * clamp(1.3 - 1.6 * length(fwidth(p)), 0.0, 1.0);
-  if (style == 1) {
-    float gray = dot(paint.rgb, vec3(0.3, 0.59, 0.11));
-    vec3 ink = clamp(mix(vec3(gray), paint.rgb, 1.25), 0.0, 1.0);
-    // 人には網点を使わない。顔に点が重なると、表情が見えにくい。
-    if (sketch < 0.5) return ink * mix(vec3(1.0), vec3(0.74, 0.7, 0.8), step(0.5, dark)) * paper;
-    return mix(ink, ink * vec3(0.5, 0.46, 0.58), dots(dark)) * paper + blank * 0.3 * (1.0 - ink) * paper;
-  }
-  // 白黒。色の濃さも網点にする。明るい所は紙のまま、暗い所は墨で塗りつぶす。
   float gray = dot(paint.rgb, vec3(0.3, 0.59, 0.11));
-  if (sketch < 0.5) return vec3((gray < 0.2 ? 0.1 : mix(0.5, 0.97, smoothstep(0.2, 0.7, gray))) * (dark > 0.5 ? 0.82 : 1.0)) * paper;
-  float cover = floor((1.0 - gray * (1.0 - dark * 0.55)) * 7.0) / 7.0 * 0.95 - 0.16;
-  vec3 tone = mix(vec3(0.97), vec3(0.09, 0.08, 0.1), cover > 0.6 ? 1.0 : dots(max(cover, 0.0)));
-  // 明るい所には鉛筆の筋、暗い所には塗り残し。
-  return mix(tone, vec3(0.62), blank * 0.3) * paper;
+  vec3 ink = clamp(mix(vec3(gray), paint.rgb, 1.25), 0.0, 1.0);
+  // 人には網点を使わない。顔に点が重なると、表情が見えにくい。
+  if (sketch < 0.5) return ink * mix(vec3(1.0), vec3(0.74, 0.7, 0.8), step(0.5, dark)) * paper;
+  return mix(ink, ink * vec3(0.5, 0.46, 0.58), dots(dark)) * paper + blank * 0.3 * (1.0 - ink) * paper;
 }
 void main() {
   vec3 n = normalize(facing);
@@ -291,11 +277,8 @@ void main() {
     float bias = 0.0008 + 0.002 * (1.0 - sun);
     sun *= open(lit.xy, lit.z - bias);
   }
-  vec3 ambient = mix(vec3(0.46, 0.48, 0.46), vec3(0.56, 0.60, 0.64), n.y * 0.5 + 0.5);
-  vec3 color = paint.rgb * mix(ambient + sun * vec3(0.52, 0.47, 0.38), vec3(1.15), paint.a);
-  if (style > 0) color = comic(sun);
   float fog = 1.0 - exp(-pow(distance(eye, place) / 130.0, 2.0));
-  result = vec4(mix(color, sky, fog), 1.0);
+  result = vec4(mix(comic(sun), sky, fog), 1.0);
 }`;
 const SHADOW_FRAGMENT = `#version 300 es
 precision mediump float;
@@ -313,7 +296,6 @@ export class Painter {
   readonly #gl: WebGL2RenderingContext;
   /** 空の色。遠くのものも、この色に近づく。 */
   sky: Vec;
-  style: Style = "plain";
   #main!: WebGLProgram;
   #outline!: WebGLProgram;
   #backdrop!: WebGLProgram;
@@ -368,10 +350,10 @@ export class Painter {
     this.#view = multiply(perspective(width / height), lookAt(eye, target));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
-    const sky = skyOf(this.sky, this.style);
+    const sky: Vec = [this.sky[0] * PAPER[0], this.sky[1] * PAPER[1], this.sky[2] * PAPER[2]];
     gl.clearColor(...sky, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (this.style !== "plain") this.#drawSky(eye, target, width / height, sky);
+    this.#drawSky(eye, target, width / height, sky);
     gl.useProgram(this.#main);
     this.#matrix(this.#main, "view", this.#view);
     this.#matrix(this.#main, "sun", sun);
@@ -379,17 +361,14 @@ export class Painter {
       gl.uniform3fv(gl.getUniformLocation(this.#main, name), value as Vec & Float32List);
     }
     gl.uniform1f(gl.getUniformLocation(this.#main, "cell"), DOT * ratio);
-    gl.uniform1i(gl.getUniformLocation(this.#main, "style"), STYLES.indexOf(this.style));
     this.#drawAll(gl.getUniformLocation(this.#main, "sketch"));
-    if (this.style !== "plain") this.#drawOutline(eye, sky);
-    // 白黒では、光を描けないので、輪郭線を残す。
-    if (this.style !== "mono") this.#drawBloom(eye, target);
+    this.#drawOutline(eye, sky);
+    this.#drawBloom(eye, target);
   }
 
   #drawOutline(eye: Vec, sky: Vec): void {
     const gl = this.#gl;
     gl.useProgram(this.#outline);
-    gl.uniform1f(gl.getUniformLocation(this.#outline, "bloom"), this.style === "mono" ? 0 : 1);
     this.#matrix(this.#outline, "view", this.#view);
     for (const [name, value] of [["eye", eye], ["sky", sky]] as const) {
       gl.uniform3fv(gl.getUniformLocation(this.#outline, name), value as Vec & Float32List);
@@ -530,12 +509,6 @@ function link(gl: WebGL2RenderingContext, ...sources: [string, string]): WebGLPr
   });
   gl.linkProgram(program);
   return program;
-}
-
-/** 画風に合わせた空の色。白黒では、明るい空は紙、暗い空は墨。 */
-function skyOf(sky: Vec, style: Style): Vec {
-  const [r, g, b] = style === "mono" ? (sky[1] > 0.5 ? [0.97, 0.97, 0.97] : [0.09, 0.08, 0.1]) as [number, number, number] : sky;
-  return style === "plain" ? sky : [r * PAPER[0], g * PAPER[1], b * PAPER[2]];
 }
 
 /** 三角形の頂点の、位置と向き。 */

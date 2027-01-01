@@ -801,34 +801,63 @@ const tests = {
     b.leave();
   },
 
-  async "アプリの 3D の地形：誰かが選ぶと全員が替わり、後から入った人にも、1 人で読み込み直しても同じ"() {
-    const page = `/world?supernode=${encodeURIComponent(config.main)}`;
-    const a = await openFrame(`${page}&name=Alice`);
-    await enter(a);
-    await until("街から始まる", () => a.find("#land").value === "town" && a.find("#land").options.length === 5);
-    const pick = (app, land) => {
-      app.find("#land").value = land;
-      app.find("#land").dispatchEvent(new app.page.Event("change"));
-    };
-    pick(a, "forest");
-    check(a.text("#log").includes("地形を「森」に変えました"), a.text("#log"));
-    const invite = a.page.location.hash;
-    const join = async (name) => {
-      const app = await openFrame(`${page}&name=${name}${invite}`);
-      await until("入る画面が出る", () => app.find("dialog[open]"));
-      await enter(app);
+  async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {
+    const supernode = `supernode=${encodeURIComponent(config.main)}`;
+    const create = async (page, land, label = "非公開ルームを作る") => {
+      const app = await openFrame(`${page}?${supernode}&name=Alice`);
+      await until("一覧が出る", () => {
+        if (app.find("dialog[open]")) app.find("dialog button:enabled")?.click(); // 名前を決める。
+        return app.find("#rooms.lobby") && !app.find("dialog");
+      });
+      const button = () => [...app.page.document.querySelectorAll("#rooms.lobby button")].find((b) => b.textContent === label);
+      await until("作れる", () => button() && !button().hidden);
+      button().click();
+      check(app.find("dialog select").options.length === 5, "地形を選べない");
+      app.find("dialog input").value = roomName;
+      app.find("dialog select").value = land;
+      app.find("dialog form").requestSubmit();
+      await until("入る", () => {
+        if (app.find("dialog[open]")) app.find("dialog button:enabled")?.click();
+        return app.find("#me") && !app.find("dialog");
+      });
       return app;
     };
-    const b = await join("Bob");
-    await until("後から入った人にも伝わる", () => b.find("#land").value === "forest");
-    pick(b, "moon");
-    await until("先にいた人にも伝わる", () => a.find("#land").value === "moon" && a.text("#log").includes("Bob が地形を「月面」に変えました"));
-    b.frame.remove();
-    await until("1 人に戻る", () => a.text("summary") === "まだ自分だけ");
-    a.page.location.reload();
-    await new Promise((resolve) => (a.frame.onload = resolve));
-    await until("読み込み直しても残る", () => a.find("#land").value === "moon");
-    a.frame.remove();
+    const roomName = `地形 ${crypto.randomUUID()}`;
+    const sees = (app, name) => app.find("#map")?.ariaLabel === `${name}の地図`;
+
+    // チャットから作ったルームでも、3D で開いた人に伝わる。
+    const chat = await create("/", "moon");
+    check(chat.find("#log").children.length === 0, "地形の知らせが、会話に出た");
+    const { hash } = chat.page.location;
+    const world = await openFrame(`/world?${supernode}&name=Bob${hash}`);
+    await enter(world);
+    await until("後から入った人にも伝わる", () => sees(world, "月面"));
+    check(!world.find("#land") && !world.find("#style"), "地形か画風の欄が残った");
+    chat.frame.remove();
+    await until("1 人に戻る", () => world.text("summary") === "まだ自分だけ");
+    world.page.location.reload();
+    await new Promise((resolve) => (world.frame.onload = resolve));
+    await until("読み込み直しても残る", () => sees(world, "月面"));
+    world.frame.remove();
+    sessionStorage.clear();
+    const again = await openFrame(`/world?${supernode}${hash}`);
+    await until("全員が抜けた後に入り直しても残る", () => {
+      if (again.find("dialog[open]")) {
+        const input = again.find("dialog input:enabled");
+        if (input && !input.value) input.value = "月";
+        again.find("dialog button:enabled")?.click();
+      }
+      return sees(again, "月面") && !again.find("dialog");
+    });
+    again.frame.remove();
+
+    // 同じ名前の公開ルームに誰かいれば、後から選んだほうは使わない。
+    const first = await create("/world", "snow", "公開ルームを作る");
+    await until("選んだ地形になる", () => sees(first, "雪山"));
+    const second = await create("/world", "town", "公開ルームを作る");
+    await until("先にいた人の地形になる", () => sees(second, "雪山"));
+    check(sees(first, "雪山"), "先にいた人の地形が変わった");
+    for (const { frame } of [first, second]) frame.remove();
   },
 
   async "アプリのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {

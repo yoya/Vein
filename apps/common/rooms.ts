@@ -6,6 +6,7 @@
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";
 import { button, groupPeople } from "./enter.ts";
+import { landField } from "./land.ts";
 
 export const FRAME = "vein-room";
 const REFRESH = 20_000;
@@ -20,16 +21,24 @@ interface Past {
   invite: string;
   name: string;
   at: number;
+  /** 3D の地形。 */
+  land?: string;
 }
 
 const readPast = (): Past[] => JSON.parse(localStorage.getItem(PAST) ?? "[]");
 const forgetPast = (invite: string) => localStorage.setItem(PAST, JSON.stringify(readPast().filter((p) => p.invite !== invite)));
 function keepPast(invite: string, name: string): void {
-  const rest = readPast().filter((p) => p.invite !== invite);
-  localStorage.setItem(PAST, JSON.stringify([{ invite, name, at: Date.now() }, ...rest].slice(0, MAX_PAST)));
+  const past = readPast();
+  const land = past.find((p) => p.invite === invite)?.land;
+  const rest = past.filter((p) => p.invite !== invite);
+  localStorage.setItem(PAST, JSON.stringify([{ invite, name, at: Date.now(), land }, ...rest].slice(0, MAX_PAST)));
 }
-
 export const isPast = (invite: string) => readPast().some((p) => p.invite === invite);
+/** 全員が抜けた後に最初に入っても、同じ地形にするために覚える。 */
+export const pastLand = (invite: string) => readPast().find((p) => p.invite === invite)?.land;
+export function keepLand(invite: string, land: string): void {
+  localStorage.setItem(PAST, JSON.stringify(readPast().map((p) => (p.invite === invite ? { ...p, land } : p))));
+}
 
 const NO_NAME = "名前のないルーム";
 
@@ -272,18 +281,20 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     dialog.innerHTML = `
       <form>
         <h1>${isPublic ? "公開ルームを作る" : "非公開ルームを作る"}</h1>
-        <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームがあれば、そこに入ります。" : "招待 URL を渡した人だけが入れます。公開ルームの一覧には載りません。後から入った人には、それまでの会話も見えます。"}</p>
+        <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームに誰かいれば、そこに入り、地形もそのルームのものになります。" : "招待 URL を渡した人だけが入れます。公開ルームの一覧には載りません。後から入った人には、それまでの会話も見えます。"}</p>
         <label>ルーム名 <input required maxlength="64" autocomplete="off"></label>
         ${isPublic ? '<label><input type="checkbox"> 誰でも見られる一覧に載せる</label>' : ""}
         <button class="main">作る</button>
       </form>`;
     const [name, listed] = dialog.querySelectorAll("input");
+    const { label, select } = landField();
+    dialog.querySelector(".main")!.before(label);
     dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
     dialog.querySelector("form")!.onsubmit = (event) => {
       event.preventDefault();
       dialog.close();
       const server = home();
-      open(`#${new URLSearchParams({ [kind]: name!.value, server, ...(listed?.checked && { list: "1" }) })}`, name!.value);
+      open(`#${new URLSearchParams({ [kind]: name!.value, server, land: select.value, ...(listed?.checked && { list: "1" }) })}`, name!.value);
     };
     dialog.onclose = () => dialog.remove();
     document.body.append(dialog);

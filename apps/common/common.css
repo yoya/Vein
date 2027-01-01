@@ -92,6 +92,6 @@ dialog button { width: 100%; }
 .my-icon { display: flex; align-items: center; gap: 0.5rem; margin-top: 1rem; }
 .my-icon .icon { width: 3rem; height: 3rem; margin: 0; }
 .my-icon button { flex: 1; margin: 0; }
-dialog label:has([type="checkbox"]) { display: block; margin-bottom: 1rem; }
+dialog label:has([type="checkbox"], select) { display: block; margin-bottom: 1rem; }
 dialog button + button, dialog p + button { margin-top: 0.5rem; }
 [role="alert"], [role="status"] { color: var(--warn); }

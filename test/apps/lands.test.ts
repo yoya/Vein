@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { RADIUS } from "../../apps/world/land.ts";
 import type { Land } from "../../apps/world/land.ts";
-import { LANDS, choose, isChoice, isNewer, landOf } from "../../apps/world/lands.ts";
-import type { Choice } from "../../apps/world/lands.ts";
+import { isChoice, isNewer, onLand, startLand } from "../../apps/common/land.ts";
+import type { Choice } from "../../apps/common/land.ts";
+import { BUILD, landOf } from "../../apps/world/lands.ts";
 
 const each = (check: (land: Land, id: string) => void) => {
-  for (const id of Object.keys(LANDS)) check(landOf(id), id);
+  for (const id of Object.keys(BUILD)) check(landOf(id), id);
 };
 
 test("どの地形も、始めに立つ所と、その後ろのカメラの周りが空いている", () => {
@@ -26,7 +27,7 @@ test("どの地形も、始めに立つ所と、その後ろのカメラの周�
 
 test("どの地形も、毎回同じ形になり、乗れる高さは位置の検査の範囲に収まる", () => {
   each((land, id) => {
-    assert.deepEqual(LANDS[id]!.build().plan, land.plan);
+    assert.deepEqual(BUILD[id as keyof typeof BUILD]().plan, land.plan);
     for (const { shape, at, size } of land.plan) assert.ok([...at, ...size].every(Number.isFinite), `${id} ${shape}`);
     for (const { top } of land.solids) assert.ok(top + 7 ** 2 / (2 * land.gravity) < 30, `${id} ${top}`);
   });
@@ -55,9 +56,8 @@ test("どの地形も、歩ける範囲の外へは出られない", () => {
   });
 });
 
-test("地形の選択は、届く順番によらず全員で同じになり、知らない地形なら街を見せる", () => {
-  const first = choose("forest", { land: "town", n: 0 });
-  const all: Choice[] = [first, choose("moon", first), choose("desert", first)]; // 後の 2 つは同時に変えた。
+test("同時に作った人がいても、届く順番によらず全員で同じ地形になり、知らない地形なら街を見せる", () => {
+  const all: Choice[] = [{ land: "forest", n: 1 }, { land: "moon", n: 1 }, { land: "desert", n: 1 }];
   const end = (order: number[]) => order.reduce<Choice>((now, i) => (isNewer(all[i]!, now) ? all[i]! : now), { land: "town", n: 0 }).land;
   for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 0, 1, 0]]) assert.equal(end(order), "moon");
   assert.equal(landOf("underwater"), landOf("town"));
@@ -69,4 +69,26 @@ test("おかしな地形の選択は受け取らない", () => {
   for (const bad of [null, {}, { land: "forest" }, { land: "", n: 1 }, { land: "a".repeat(21), n: 1 }, { land: "forest", n: 0 }, { land: "forest", n: 1.5 }, { land: "forest", n: 1e10 }]) {
     assert.ok(!isChoice(bad), JSON.stringify(bad));
   }
+});
+
+test("地形は、決まってから少したつと、もう変わらない", () => {
+  mock.timers.enable({ apis: ["Date"] });
+  const listeners: Record<string, (event: any) => void> = {};
+  const sent: unknown[] = [];
+  const kept: string[] = [];
+  let shown = "";
+  const room = { isFirst: true, nodeId: "b", members: [], on: (name: string, f: any) => (listeners[name] = f), send: async (_: string, data: unknown) => void sent.push(data) };
+  onLand((land) => (shown = land));
+  const decide = startLand(room as any, "forest", (land) => kept.push(land));
+  assert.deepEqual([shown, kept, sent], ["forest", ["forest"], [{ land: "forest", n: 1 }]]);
+  const hear = (land: string, n: number) => listeners.message!({ type: "org.example.world.land", data: { land, n } });
+  decide("town");
+  assert.equal(shown, "forest");
+  hear("moon", 1); // 同時に作った人。
+  assert.equal(shown, "moon");
+  mock.timers.tick(10_001);
+  hear("town", 2);
+  hear("zoo", 1);
+  assert.equal(shown, "moon");
+  mock.timers.reset();
 });

@@ -2,18 +2,17 @@
 // 全員には粗い位置（毎秒 1 回）、近くの人には細かい位置（毎秒 10 回）と声を送る。誰が近いかは、自分で決める。
 
 import { enterRoom, explain, iconOf, showName } from "../common/enter.ts";
+import { LANDS, onLand } from "../common/land.ts";
 import type { Member } from "../../src/client/index.ts";
 import { ANIMALS, animalOf } from "./animal.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
-import { Painter, Parts, STYLES } from "./draw.ts";
+import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
-import { LANDS, choose, isChoice, isNewer, landOf } from "./lands.ts";
-import type { Choice } from "./lands.ts";
+import { landOf } from "./lands.ts";
 import { drawMap } from "./map.ts";
 
 const POSE = "org.example.world.pose";
-const LAND = "org.example.world.land";
 /** setNear で選べる人数。 */
 const MAX_NEAR = 8;
 /** 声が届く距離。これより少し遠くから、近くの人として繋いでおく。 */
@@ -37,13 +36,11 @@ const scene = get<HTMLCanvasElement>("#scene");
 const talk = get<HTMLButtonElement>("#talk");
 const hue = get<HTMLInputElement>("#hue");
 const animal = get<HTMLSelectElement>("#animal");
-const landMenu = get<HTMLSelectElement>("#land");
 const log = get("#log");
 
-const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose }, [LAND]: { version: 1, check: isChoice } });
+const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
 
-let choice: Choice = { land: "town", n: 0 };
-let land = landOf(choice.land);
+let land = landOf("town");
 
 let painter: Painter | undefined;
 try {
@@ -102,18 +99,15 @@ function remove(nodeId: string): void {
 
 // ---- 地形 ----
 
-/** 1 人だけのときに読み込み直しても、選んだ地形を残す。 */
-const LAND_KEY = `land@${location.hash}`;
-
-/** 新しければ使い、全員を始めの場所に戻す。使ったら true。 */
-function useLand(next: Choice): boolean {
-  if (!isNewer(next, choice)) return false;
-  const before = land;
-  choice = next;
-  sessionStorage.setItem(LAND_KEY, next.land);
-  land = landOf(next.land);
-  landMenu.value = next.land; // 知らない地形なら、空欄になる。
-  if (land === before) return true;
+const look = { yaw: start, pitch: 0.35, far: 7 };
+/** 上がる速さ。 */
+let rising = 0;
+// 決まる前に描き始めるので、後から分かったら入れ替えて、始めの場所に立つ。
+onLand((id) => {
+  if (!Object.hasOwn(LANDS, id)) write("このルームの地形は、この版にはないので、街を表示します。読み込み直すと見られることがあります");
+  get("#map").ariaLabel = `${Object.hasOwn(LANDS, id) ? LANDS[id as keyof typeof LANDS] : LANDS.town}の地図`;
+  if (land === landOf(id)) return;
+  land = landOf(id);
   if (painter) {
     painter.sky = land.sky;
     painter.setFixed(land.parts);
@@ -122,52 +116,7 @@ function useLand(next: Choice): boolean {
   rising = 0;
   look.yaw = angle;
   mine.pose = { ...mine.pose, x: Math.sin(angle) * 7, y: 0, z: Math.cos(angle) * 7, yaw: angle };
-  return true;
-}
-async function shareLand(id: string): Promise<void> {
-  const next = choose(id, choice);
-  useLand(next);
-  try {
-    await room.send(LAND, next);
-  } catch (error) {
-    write(`地形を伝えられませんでした: ${explain(error)}`);
-  }
-}
-landMenu.append(...Object.entries(LANDS).map(([id, { name }]) => new Option(name, id)));
-landMenu.onchange = () => {
-  void shareLand(landMenu.value);
-  write(`地形を「${LANDS[landMenu.value]!.name}」に変えました`);
-  scene.focus(); // すぐに歩けるように。
-};
-room.on("message", ({ from, type, data, past }) => {
-  if (type !== LAND || !useLand(data) || past || data.handed) return;
-  const name = Object.hasOwn(LANDS, data.land) ? `「${LANDS[data.land]!.name}」` : "この版にないもの（街を表示します。読み込み直すと見られることがあります）";
-  write(`${from.name || "名前不明"} が地形を${name}に変えました`, from);
 });
-// 過去のメッセージからも伝わるが、多いと古いものから消える。ID が最も小さい 1 人が、今の地形を渡す。
-room.on("member-join", ({ nodeId: to, types }) => {
-  const others = room.members.filter((m) => m.nodeId !== to && m.types.includes(LAND));
-  if (choice.n === 0 || !types.includes(LAND) || others.some((m) => m.nodeId < room.nodeId)) return;
-  room.send(LAND, { ...choice, handed: true }, { to }).catch(() => {}); // 渡す前に去った。
-});
-
-// ---- 画風 ----
-
-/** 自分の画面だけの設定。 */
-const styleMenu = get<HTMLSelectElement>("#style");
-function useStyle(): void {
-  const style = STYLES.find((name) => name === styleMenu.value)!;
-  if (painter) painter.style = style;
-  view.classList.toggle("comic", style !== "plain");
-}
-const savedStyle = localStorage.getItem("style");
-if (STYLES.some((name) => name === savedStyle)) styleMenu.value = savedStyle!;
-styleMenu.onchange = () => {
-  localStorage.setItem("style", styleMenu.value);
-  useStyle();
-  scene.focus(); // すぐに歩けるように。
-};
-useStyle();
 
 // ---- 位置を送る ----
 
@@ -315,11 +264,9 @@ get<HTMLFormElement>("#say").onsubmit = async (event) => {
 
 // ---- 操作 ----
 
-const look = { yaw: start, pitch: 0.35, far: 7 };
 const keys = new Set<string>();
 /** 画面の棒の傾き。右と手前が正。 */
 const stick = { x: 0, y: 0 };
-let rising = 0;
 
 const KEYS = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight"];
 /** 2 つのキーの、どちらを押しているか。-1〜1。 */
@@ -516,7 +463,5 @@ function frame(time: number): void {
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
   drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
 }
-const remembered = sessionStorage.getItem(LAND_KEY);
-if (room.isFirst && remembered && remembered !== choice.land) void shareLand(remembered);
 scene.focus();
 requestAnimationFrame(frame);

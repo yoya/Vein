@@ -16,7 +16,7 @@ const addTheirs = (from: Member, content: string, at: Date) =>
 
 // ---- 文字 ----
 
-room.on("message", ({ from, data, at }) => addTheirs(from, data.text, at));
+room.on("message", ({ from, type, data, at }) => type === "vein.text" && addTheirs(from, data.text, at));
 
 compose.onsubmit = async (event) => {
   event.preventDefault();

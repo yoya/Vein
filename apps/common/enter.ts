@@ -3,7 +3,8 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
-import { FRAME, chooseRoom, isPast, roomTypes, showRoom } from "./rooms.ts";
+import { landField, landTypes, startLand } from "./land.ts";
+import { FRAME, chooseRoom, isPast, keepLand, pastLand, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
@@ -146,7 +147,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
       const person = localStorage.getItem("person") ?? undefined;
-      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes } };
+      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
@@ -157,8 +158,18 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
       history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
       close();
+      const land = wanted.get("land") ?? pastLand(invite);
       showHeader(room, location.origin + location.pathname + invite, name, (next) => saveName(host, next));
       showRoom(room, invite);
+      const decideLand = startLand(room, land, (next) => keepLand(invite, next));
+      // 全員が抜けたルームに、招待で最初に入った。名前は消えているので、作るときと同じことを聞く。
+      if (room.isFirst && !room.roomName) {
+        const { label, select } = landField();
+        askNewName(ROOM_NAME, "", async (next) => {
+          await room.setRoomName(next);
+          if (!land) decideLand(select.value);
+        }, undefined, land ? undefined : label);
+      }
       return room;
     } catch (error) {
       problem = explain(error);
@@ -215,8 +226,9 @@ function openQuestions(): { ask: Ask; close: () => void } {
   return { ask, close: () => dialog.remove() };
 }
 
-/** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。 */
-function askNewName(label: string, current: string, change: (name: string) => Promise<void>, more?: HTMLElement): void {
+const ROOM_NAME = "ルーム名（全員に見えます）";
+/** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。also は、一緒に聞く欄。 */
+function askNewName(label: string, current: string, change: (name: string) => Promise<void>, more?: HTMLElement, also?: HTMLElement): void {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
@@ -227,6 +239,7 @@ function askNewName(label: string, current: string, change: (name: string) => Pr
   const input = dialog.querySelector("input")!;
   input.value = current;
   dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
+  if (also) dialog.querySelector(".main")!.before(also);
   if (more) dialog.append(more);
   dialog.onclose = () => dialog.remove();
   dialog.onsubmit = async (event) => {
@@ -324,7 +337,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   });
   me.id = "me";
   showIcon();
-  const roomName = button("", () => askNewName("ルーム名（全員に見えます）", room.roomName ?? "", (next) => room.setRoomName(next)));
+  const roomName = button("", () => askNewName(ROOM_NAME, room.roomName ?? "", (next) => room.setRoomName(next)));
   Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
   if (room.kind === "public") {
     roomName.disabled = true; // 名前で見分けるので、変えられない。
@@ -414,6 +427,4 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   });
   show();
   showRoomName();
-  // 全員が抜けたルームに、招待で最初に入った。名前は消えているので、付けてもらう。
-  if (room.isFirst && !room.roomName) roomName.click();
 }
