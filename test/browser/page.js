@@ -1165,6 +1165,19 @@ const tests = {
     check(plain.person === undefined && phone.members.find((m) => m.name === "Plain").person === undefined, "鍵のない人に ID が付いた");
     await phone.send("vein.text", { text: "電話から" });
     await until("自分の発言として出る", () => chat.text("#log .mine").includes("電話から"));
+    await other.send("vein.text", { text: "別の人から" });
+    await until("別の人の発言が出る", () => chat.text("#log").includes("別の人から"));
+    // 電話には画像がない。PC で付けると、同じ人の発言だけに出る。
+    const canvas = Object.assign(document.createElement("canvas"), { width: 64, height: 64 });
+    canvas.getContext("2d").fillRect(0, 0, 64, 64);
+    const files = new DataTransfer();
+    files.items.add(new File([await new Promise((resolve) => canvas.toBlob(resolve))], "a.png", { type: "image/png" }));
+    chat.find("#me").click();
+    chat.find("dialog [type=file]").files = files.files;
+    chat.find("dialog [type=file]").dispatchEvent(new Event("change"));
+    await until("電話の発言にも出る", () => chat.find("#log .mine b > .icon"));
+    check(!chat.find("#log li:not(.mine) .icon"), "別の人の発言に出た");
+    localStorage.removeItem("icon");
     chat.frame.remove();
   },
 
@@ -1260,6 +1273,9 @@ const tests = {
       context.drawImage(image, 0, 0, 64, 64);
       return [10, 54].map((x) => [...context.getImageData(x, 32, 1, 1).data].map((v) => (v > 128 ? 1 : 0)).slice(0, 3).join(""));
     };
+    a.find("[name=text]").value = "選ぶ前";
+    a.find("#compose").requestSubmit();
+    await until("画像なしで届く", () => b.text("#log").includes("選ぶ前"));
     a.find("#me").click();
     choose(a, new File(["絵ではない"], "a.png", { type: "image/png" }));
     await until("読めない画像を断る", () => a.text("dialog").includes("画像として読めません"));
@@ -1276,10 +1292,11 @@ const tests = {
     check(seen === "100,010", `真ん中を切り取っていない: ${seen}`);
     check(a.find("#me > .icon:first-child") && a.find("dialog .my-icon .icon") && myName(a) === "Ann", "自分の名前に出ない");
     a.find("dialog").close();
+    await until("選ぶ前の発言にも出る", () => b.find("#log b > .icon:first-child") && a.find("#log .mine b > .icon:first-child"));
 
     a.find("[name=text]").value = "こんにちは";
     a.find("#compose").requestSubmit();
-    await until("発言の名前の左に出る", () => b.text("#log").includes("こんにちは") && b.find("#log b > .icon:first-child")?.naturalWidth === 64);
+    await until("発言の名前の左に出る", () => b.text("#log").includes("こんにちは") && [...b.page.document.querySelectorAll("#log b")].every((x) => x.querySelectorAll(":scope > .icon:first-child").length === 1));
     check(a.find("#log .mine b > .icon"), "自分の発言に出ない");
     check(b.find("#log b > .icon").getBoundingClientRect().height < 30, "アイコンが大きい");
 
@@ -1308,7 +1325,6 @@ const tests = {
     [...a.page.document.querySelectorAll("dialog button")].find((x) => x.textContent === "外す").click();
     await until("外すと、相手からも消える", () => changes.length === 1 && !changes[0].icon);
     await until("自分からも消える", () => !a.find("#me .icon") && localStorage.getItem("icon") === null);
-    check(b.find("#log b > .icon"), "前の発言のアイコンまで消えた");
     late.leave();
     for (const c of [a, b]) c.frame.remove();
   },

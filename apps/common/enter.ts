@@ -54,6 +54,9 @@ export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } 
   return { mine, others: [...people.values()] };
 }
 
+/** 自分のアイコンを変えたときに、このページの window で起きる。 */
+export const MY_ICON = "vein-my-icon";
+
 const pictures = new WeakMap<Blob, string>();
 /** 名前の左に置くアイコン。付けていない人では、何も出さない。 */
 export function iconOf({ icon }: { icon?: Blob }): HTMLImageElement | "" {
@@ -316,6 +319,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   };
   const showIcon = () => {
     showMe();
+    dispatchEvent(new Event(MY_ICON));
     const choose = button(room.icon ? "画像を変える" : "プロフィール画像を選ぶ", () => picker.click());
     iconRow.replaceChildren(iconOf(room), choose, ...(room.icon ? [button("外す", () => void changeIcon(undefined))] : []));
   };

@@ -1,6 +1,6 @@
 // 文字とファイルのチャット。
 
-import { button, enterRoom, explain, iconOf } from "../common/enter.ts";
+import { MY_ICON, button, enterRoom, explain, iconOf } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;
@@ -12,7 +12,7 @@ const room = await enterRoom("org.example.chat");
 /** 自分のほかの端末は、自分として見せる。 */
 const isMine = ({ person }: Member) => person !== undefined && person === room.person;
 const addTheirs = (from: Member, content: string, at: Date) =>
-  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at, from.icon) : addPost(from.name, content, "", at, from.icon);
+  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
 
 // ---- 文字 ----
 
@@ -127,14 +127,37 @@ room.on("closed", () => compose.remove());
 
 // ---- 表示 ----
 
+/** 発言の名前の欄と、送った人。自分の発言では room。 */
+const names = new Map<HTMLElement, Pick<Member, "icon" | "person">>();
+
+/** 名前の左のアイコン。付けていない端末からの発言には、同じ人のほかの端末のものを出す。 */
+function showIcon(who: HTMLElement, from: Pick<Member, "icon" | "person">): void {
+  const same = from.person && [room, ...room.members].find(({ icon, person }) => icon && person === from.person);
+  const next = iconOf({ icon: from.icon ?? (same || undefined)?.icon });
+  const old = who.querySelector<HTMLImageElement>(".icon");
+  if ((old?.src ?? "") === (next && next.src)) return;
+  old?.remove();
+  who.prepend(next);
+}
+
+/** アイコンを変えたら、前の発言の分も変える。 */
+const showIcons = () => names.forEach((from, who) => showIcon(who, from));
+addEventListener(MY_ICON, showIcons);
+room.on("member-icon", showIcons);
+room.on("member-join", ({ icon, person }) => icon && person && showIcons());
+
 /** 1 件を時刻の順に足し、中身の入れ物を返す。相手の文字は、HTML として扱わない。 */
-function addPost(name: string, content: string, kind = "", at = new Date(), icon = kind === "mine" ? room.icon : undefined): HTMLElement {
+function addPost(name: string, content: string, kind = "", at = new Date(), from: Pick<Member, "icon" | "person"> = room): HTMLElement {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
   const item = document.createElement("li");
   item.className = kind;
   if (kind !== "note") item.innerHTML = "<b></b> <time></time><p></p>";
   const [who, time, body = item] = item.children as unknown as HTMLElement[];
-  who?.append(iconOf({ icon }), name);
+  if (who) {
+    who.textContent = name;
+    names.set(who, from);
+    showIcon(who, from);
+  }
   if (time) {
     const today = at.toDateString() === new Date().toDateString();
     time.textContent = at.toLocaleString([], { ...(!today && { month: "numeric", day: "numeric" }), hour: "2-digit", minute: "2-digit" });
