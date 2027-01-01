@@ -1200,7 +1200,14 @@ const tests = {
     answer(code);
     await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録しました")));
     check(stored.person && stored.person === received.person, "同じ鍵にならない");
-    for (const d of [first, second]) d.frame.remove();
+    // 終わった画面を読み込み直しても、使い終わった招待でやり直さない。
+    second.page.location.reload();
+    await until("始めの画面に戻る", () => second.text("#step").includes("端末を足す"));
+    await sleep(1500); // 元の端末は、最後の知らせを待って 1 秒後に離れる。
+    const late = await openFrame(`${page}${hash}`);
+    press(late, "続ける");
+    await until("使い終わった URL だと分かる", () => late.text("[role=alert]").includes("URL を出した端末がいません"));
+    for (const d of [first, second, late]) d.frame.remove();
 
     const again = await begin();
     const options = { profile: { name: "盗み見", app: "org.example.test" } };

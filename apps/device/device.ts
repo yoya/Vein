@@ -94,6 +94,11 @@ function receive(invite: string): void {
   }
   step.replaceChildren(main(button("自分の端末なので、続ける", () => attempt(async () => {
     const room = await joinRoom(invite, options);
+    if (room.isFirst) {
+      // 使い終わった URL か、相手が先に閉じた。待っても来ない。
+      const done = localStorage.getItem("person") !== null ? "この端末は登録済みなので、このままでも使えます。" : "";
+      return stop(room, `URL を出した端末がいません。${done}登録し直すときは、もう 1 台で「端末を足す」を押して、新しい QR コードを読み取ってください`);
+    }
     about.textContent = "もう 1 台の端末を待っています…";
     step.replaceChildren();
     onlyTwo(room, (_, code) => {
@@ -151,8 +156,10 @@ function finish(room: Room): void {
   ended.add(room);
   // 最後の知らせが届いてから離れる。
   setTimeout(() => room.leave(), 1000);
-  about.textContent = "登録しました。開いているルームでは、読み込み直すと、同じ人として見えます。";
-  step.replaceChildren();
+  // 招待は 1 回で使い終わる。残すと、読み込み直したときに、来ない相手を待ってしまう。
+  history.replaceState(null, "", location.pathname + location.search);
+  about.textContent = "登録しました。これで終わりです。すでに開いているチャットなどは、読み込み直すと同じ人として見えます。";
+  step.replaceChildren(Object.assign(document.createElement("a"), { href: `./${location.search}`, textContent: "チャットを開く" }));
 }
 
 function main(element: HTMLButtonElement): HTMLButtonElement {
