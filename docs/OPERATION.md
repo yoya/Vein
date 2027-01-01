@@ -67,6 +67,29 @@ systemctl --user disable --now vein.service  # 止める
 journalctl --user -u vein.service            # 記録を見る
 ```
 
+記録は、`hub:` で始まる行に残ります。誰かが「混み合っています」で入れないときは、`refuse` を探します。
+
+```bash
+journalctl --user -u vein.service | grep refuse
+```
+
+```
+hub: join c12 room=3 public members=2 ip=203.0.113.x
+hub: refuse c15 rate-limited public-connections=20/20 public ip=203.0.113.x
+hub: close c12 lost room=3 public members=2 after=840s ip=203.0.113.x
+```
+
+| 理由 | 意味 |
+|---|---|
+| `public-connections` | 同じ回線から、公開ルームに同時に繋いでいる数が上限に達した。開いたままのタブも数える |
+| `connections` | 同じ回線からの接続すべての数が上限に達した |
+| `joins`、`public-joins` | 同じ回線から 1 分間に入った回数が上限を超えた |
+| `room-full` | ルームか、スーパーノード全体の人数が上限に達した |
+| `lost` | 相手から切れた。ページを閉じた、回線が切れたなど |
+| `timeout` | 応答がなくなったので切った |
+
+`c12` は接続の番号、`room=3` はルームの番号で、起動し直すと 1 に戻ります。ルーム名と IP アドレスの全体は残しません。
+
 ログアウトした後も動かすには、最初に 1 回だけ `sudo loginctl enable-linger 利用者名` が要ります。
 
 新しい版に入れ替えるときは、今の `app` を写しておき、ファイルを上書きして `systemctl --user restart vein.service` を実行します。`vein.json` は上書きしません。開いているページは自動で繋ぎ直しますが、画面の新しい機能は、読み込み直すまで使えません。大人数のルームに対応する前の版から入れ替えたときは、開いていたページを読み込み直してもらいます。古い画面は、11 人以上のルームでの繋ぎ方を知りません。

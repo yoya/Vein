@@ -94,6 +94,7 @@ export async function listenPublic(
     turnUrls: turnUrls(config.turnName, turn.port),
     servers: [url],
     limits: { nodes: config.nodes, publicRooms },
+    log: (line) => console.log(`hub: ${line}`),
   });
   const supernode = serve(server, hub, turn, url, (request) => clientIp(request, proxies), onRequest);
 

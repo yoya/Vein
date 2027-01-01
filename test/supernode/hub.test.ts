@@ -16,12 +16,14 @@ const SERVER = "ws://localhost:8787/";
 function setup(limits: Partial<HubLimits> = {}) {
   const clock = { now: 1_000_000 };
   const revoked: string[] = [];
+  const lines: string[] = [];
   const hub = new Hub({
     turn: { issue: (r, n) => ({ username: `${r}:${n}`, password: "p", rate: 500_000 }), revoke: (_r, n) => void revoked.push(n) },
     turnUrls: ["turn:127.0.0.1:3478"],
     servers: [SERVER],
     limits: { perIp: null, ...limits },
     now: () => clock.now,
+    log: (line) => void lines.push(line),
   });
   const connect = (ip = "10.0.0.1") => {
     const got: ServerMessage[] = [];
@@ -41,7 +43,7 @@ function setup(limits: Partial<HubLimits> = {}) {
       challenge: () => (got[0] as { challenge: string }).challenge,
     };
   };
-  return { hub, clock, revoked, connect };
+  return { hub, clock, revoked, lines, connect };
 }
 
 async function joinMessage(challenge: string, room: PrivateRoom, me: Identity, change: Record<string, unknown> = {}) {
@@ -414,6 +416,33 @@ test("public room には、人数・接続・参加の回数・一覧に載せ�
   await enterPublic(env, "D", { ip: "1" });
   assert.equal(reason((await enterPublic(env, "D", { ip: "1" })).last()), "rate-limited", "参加の回数");
   assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["A"]);
+});
+
+test("参加・離脱・断った理由を、ルームや人を特定できない形で記録する", async () => {
+  const env = setup({ perIp: { connections: 100, joinsPerMinute: 100 }, publicRooms: { ...PUBLIC_ROOM_LIMITS, perIp: { connections: 1, joinsPerMinute: 9, listed: 1 } } });
+  const a = await enterPublic(env, "秘密の名前", { ip: "203.0.113.45" });
+  await enterPublic(env, "別の名前", { ip: "203.0.113.45" });
+  env.clock.now += 5000;
+  a.close();
+  env.clock.now += 60_000;
+  env.hub.sweep();
+  const b = await enter(env, await newRoom(), undefined, "2001:db8:1:2::3");
+  await b.send({ type: "leave" });
+  await list(env);
+  assert.deepEqual(env.lines, [
+    "join c1 room=1 public members=1 ip=203.0.113.x",
+    "refuse c2 rate-limited public-connections=1/1 public ip=203.0.113.x",
+    "close c1 lost room=1 public members=1 after=5s ip=203.0.113.x",
+    "expire room=1 public members=0 ip=203.0.113.x",
+    "join c3 room=2 private members=1 ip=2001:db8:1::x",
+    "close c3 leave room=2 private members=0 after=0s ip=2001:db8:1::x",
+  ]);
+  for (let i = 0; i < 1000; i++) await env.connect().send("壊れたもの");
+  assert.ok(env.lines.length < 600, "大量の接続で、記録が増え続ける");
+  env.clock.now += 600_000;
+  env.hub.sweep();
+  assert.match(env.lines.at(-2)!, /^skipped lines=\d+$/);
+  assert.match(env.lines.at(-1)!, /^count connections=\d+ rooms=0 nodes=0$/);
 });
 
 const PER_IP = { connections: 100, joinsPerMinute: 100 };

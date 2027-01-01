@@ -16,7 +16,7 @@ import {
 import type { ErrorReason, JoinMessage, ListedRoom, Member, ServerMessage, TurnAccess } from "../protocol/messages.ts";
 import { publicRoomId } from "../protocol/room.ts";
 import { Buckets } from "./buckets.ts";
-import { limitKey } from "./client-ip.ts";
+import { limitKey, maskIp } from "./client-ip.ts";
 import { Topology } from "./topology.ts";
 import type { Rates, TurnCredentials } from "./turn.ts";
 
@@ -77,6 +77,11 @@ export const DEFAULT_HUB_LIMITS: HubLimits = {
   publicRooms: null,
 };
 
+/** 記録の上限。大量に接続されても、記録でディスクを埋めさせない。 */
+const LOG_RATE = 5;
+const LOG_BURST = 500;
+const COUNT_INTERVAL = 10 * 60 * SECOND;
+
 /** 運用者が、動かしたまま変えられる決まり。 */
 export interface Moderation {
   /** 閉鎖した public room の roomId。 */
@@ -93,6 +98,8 @@ export interface HubOptions {
   servers: string[];
   limits?: Partial<HubLimits>;
   now?: () => number;
+  /** 参加・離脱・断った理由を、1 行ずつ渡す。ルーム名・roomId・nodeId・IP アドレスの全体は含まない。 */
+  log?: (line: string) => void;
 }
 
 /** ノードとの 1 本の接続。 */
@@ -114,6 +121,8 @@ interface Participant {
 
 interface Room {
   id: string;
+  /** 記録の中で見分けるための番号。起動し直すと 1 に戻る。 */
+  number: number;
   /** private room だけ。 */
   admissionHash: Buffer | undefined;
   /** 一覧に載せる名前と、載せた人の IP。 */
@@ -140,12 +149,35 @@ export class Hub {
   readonly #publicJoins = new Buckets();
   /** 退出させられた人の、ルームと IP。値は期限。 */
   readonly #bans = new Map<string, number>();
+  #sessionCount = 0;
+  #roomNumber = 0;
+  readonly #logLevel = new Buckets();
+  #unlogged = 0;
+  #countedAt: number;
+  #lastCount = "";
   #moderation: Moderation = { closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList() };
 
   constructor(options: HubOptions) {
     this.#options = options;
     this.#limits = { ...DEFAULT_HUB_LIMITS, ...options.limits };
     this.#now = options.now ?? Date.now;
+    this.#countedAt = this.#now();
+  }
+
+  #log(line: string): void {
+    const { log } = this.#options;
+    if (!log) return;
+    if (!this.#logLevel.take("", 1, LOG_RATE, this.#now(), LOG_BURST)) {
+      this.#unlogged++;
+      return;
+    }
+    if (this.#unlogged > 0) log(`skipped lines=${this.#unlogged}`);
+    this.#unlogged = 0;
+    log(line);
+  }
+
+  #describe(room: Room): string {
+    return `room=${room.number} ${room.admissionHash ? "private" : "public"} members=${room.participants.size}`;
   }
 
   get roomCount(): number {
@@ -176,7 +208,7 @@ export class Hub {
   }
 
   open(connection: Connection): Session {
-    const session = new Session(connection, this.#now(), (text) => this.#handle(session, text), () => this.#closed(session));
+    const session = new Session(connection, ++this.#sessionCount, this.#now(), (text) => this.#handle(session, text), () => this.#closed(session));
     if (this.#isDenied(session)) {
       session.fail("banned");
       return session;
@@ -184,7 +216,7 @@ export class Hub {
     const { perIp } = this.#limits;
     const sameIp = [...this.#sessions].filter((s) => s.limitKey === session.limitKey).length;
     if (perIp && sameIp >= perIp.connections) {
-      session.fail("rate-limited");
+      session.fail("rate-limited", `connections=${sameIp}/${perIp.connections}`);
       return session;
     }
     this.#sessions.add(session);
@@ -198,7 +230,7 @@ export class Hub {
     for (const session of this.#sessions) {
       const deadline = session.participant ? ALIVE_DEADLINE : JOIN_DEADLINE;
       const since = session.participant ? session.heardAt : session.openedAt;
-      if (since + deadline <= now) session.close();
+      if (since + deadline <= now) session.close("timeout");
       else if (session.participant && session.askedAt + ALIVE_INTERVAL <= now) {
         session.askedAt = now;
         session.send({ type: "alive" });
@@ -206,7 +238,9 @@ export class Hub {
     }
     for (const room of this.#rooms.values()) {
       for (const p of room.participants.values()) {
-        if (p.lostAt !== undefined && p.lostAt + this.#limits.rejoinGrace <= now) this.#remove(room, p);
+        if (p.lostAt === undefined || p.lostAt + this.#limits.rejoinGrace > now) continue;
+        this.#remove(room, p);
+        this.#log(`expire ${this.#describe(room)} ip=${maskIp(p.ip)}`);
       }
     }
     for (const room of this.#rooms.values()) {
@@ -217,6 +251,12 @@ export class Hub {
       room.participants.get(longest.nodeId)?.session?.send({ type: "mic-expired" });
       this.#releaseMic(room, longest.nodeId);
     }
+    if (this.#countedAt + COUNT_INTERVAL <= now) {
+      this.#countedAt = now;
+      const count = `count connections=${this.#sessions.size} rooms=${this.#rooms.size} nodes=${this.#nodeCount()}`;
+      if (count !== this.#lastCount) this.#log(count);
+      this.#lastCount = count;
+    }
     this.#joins.sweep(now);
     this.#publicJoins.sweep(now);
     for (const [key, until] of this.#bans) if (until <= now) this.#bans.delete(key);
@@ -224,7 +264,7 @@ export class Hub {
 
   async #handle(session: Session, text: string): Promise<void> {
     session.heardAt = this.#now();
-    if (!session.allow(this.#now())) return session.fail("rate-limited");
+    if (!session.allow(this.#now())) return session.fail("rate-limited", `messages>${MESSAGE_RATE}/s`);
     const message = parseClientMessage(text);
     if (!message) return session.fail("bad-request");
     if (message.type === "join") return this.#join(session, message);
@@ -262,7 +302,7 @@ export class Hub {
         return;
       case "leave":
         this.#remove(room, participant);
-        return session.close();
+        return session.close("leave");
       case "alive":
         return;
     }
@@ -273,17 +313,20 @@ export class Hub {
     if (session.participant || !this.#options.servers.includes(message.server)) {
       return session.fail("bad-request");
     }
+    session.asked = message.public ? "public" : "private";
     const { perIp } = this.#limits;
     const ip = session.limitKey;
     if (perIp && !this.#joins.take(ip, 1, perIp.joinsPerMinute / 60, this.#now(), perIp.joinsPerMinute)) {
-      return session.fail("rate-limited");
+      return session.fail("rate-limited", `joins>${perIp.joinsPerMinute}/min`);
     }
 
     const { publicRooms } = this.#limits;
     if (message.public) {
       if (!publicRooms) return session.fail("public-off");
       const { joinsPerMinute } = publicRooms.perIp;
-      if (perIp && !this.#publicJoins.take(ip, 1, joinsPerMinute / 60, this.#now(), joinsPerMinute)) return session.fail("rate-limited");
+      if (perIp && !this.#publicJoins.take(ip, 1, joinsPerMinute / 60, this.#now(), joinsPerMinute)) {
+        return session.fail("rate-limited", `public-joins>${joinsPerMinute}/min`);
+      }
     }
 
     const { roomId, publicKey, proof, signature } = message;
@@ -312,11 +355,15 @@ export class Hub {
     const forward = message.forward ?? true;
     if (!participant) {
       if ((this.#bans.get(`${roomId}/${ip}`) ?? 0) > this.#now()) return session.fail("banned");
-      if (message.public && perIp && this.#publicSessions(ip) >= publicRooms!.perIp.connections) return session.fail("rate-limited");
+      if (message.public && perIp) {
+        const { connections } = publicRooms!.perIp;
+        const mine = this.#publicSessions(ip);
+        if (mine >= connections) return session.fail("rate-limited", `public-connections=${mine}/${connections}`);
+      }
       const roomMembers = message.public ? publicRooms!.roomMembers : this.#limits.roomMembers;
       const reachable = room?.topology.canAdd(forward) ?? true;
       if (!reachable || (room?.participants.size ?? 0) >= roomMembers || this.#nodeCount() >= this.#limits.nodes) {
-        return session.fail("room-full");
+        return session.fail("room-full", `members=${room?.participants.size ?? 0}/${roomMembers} nodes=${this.#nodeCount()}/${this.#limits.nodes}${reachable ? "" : " unreachable"}`);
       }
       participant = { member: { nodeId, publicKey, ...(proof !== undefined && { proof }) }, ip, session: undefined, lostAt: undefined };
     }
@@ -325,6 +372,7 @@ export class Hub {
       const listed = !isStanding && list !== undefined && publicRooms!.list && this.#canList(ip) ? { name: list, ip } : undefined;
       room = {
         id: roomId,
+        number: ++this.#roomNumber,
         admissionHash,
         listed,
         owner: message.public && !isStanding ? nodeId : undefined,
@@ -344,6 +392,7 @@ export class Hub {
     session.room = room;
     session.participant = participant;
     previous?.fail("replaced");
+    this.#log(`${isNew ? "join" : "rejoin"} c${session.number} ${this.#describe(room)} ip=${maskIp(session.connection.ip)}`);
 
     const wasDirect = room.topology.direct;
     const changed = room.topology.set(nodeId, forward);
@@ -445,7 +494,13 @@ export class Hub {
 
   #closed(session: Session): void {
     this.#sessions.delete(session);
-    const { participant } = session;
+    const { participant, room, number, endedBy } = session;
+    const who = `c${number}`;
+    const ip = `ip=${maskIp(session.connection.ip)}`;
+    const seconds = `after=${Math.round((this.#now() - session.openedAt) / SECOND)}s`;
+    if (room) this.#log(`close ${who} ${endedBy ?? "lost"} ${this.#describe(room)} ${seconds} ${ip}`);
+    // 一覧を見ただけの接続は、何度も来るので残さない。
+    else if (endedBy) this.#log(`refuse ${who} ${endedBy} ${session.asked ?? "before-join"} ${ip}`);
     // 同じノードが別の接続で入り直していたら、何もしない。
     if (participant?.session !== session) return;
     participant.session = undefined;
@@ -461,6 +516,12 @@ function isSame(a: Buffer | undefined, b: Buffer | undefined): boolean {
 
 export class Session {
   readonly connection: Connection;
+  /** 記録の中で見分けるための番号。 */
+  readonly number: number;
+  /** 入ろうとしたルームの種類。 */
+  asked: "public" | "private" | undefined;
+  /** こちらから切った理由か、退出。相手から切れたら undefined。 */
+  endedBy: string | undefined;
   /** 上限を数える単位。 */
   readonly limitKey: string;
   readonly challenge = randomBytes(CHALLENGE_SIZE).toString("base64url");
@@ -475,8 +536,9 @@ export class Session {
   readonly #onClose: () => void;
   #queue: Promise<void> = Promise.resolve();
 
-  constructor(connection: Connection, now: number, onMessage: (text: string) => Promise<void>, onClose: () => void) {
+  constructor(connection: Connection, number: number, now: number, onMessage: (text: string) => Promise<void>, onClose: () => void) {
     this.connection = connection;
+    this.number = number;
     this.limitKey = limitKey(connection.ip);
     this.openedAt = this.heardAt = this.askedAt = now;
     this.#onMessage = onMessage;
@@ -491,7 +553,7 @@ export class Session {
         await this.#onMessage(text);
       } catch (error) {
         console.error("hub: 処理中のエラー", error);
-        this.close();
+        this.close("internal-error");
       }
     });
     return this.#queue;
@@ -505,14 +567,16 @@ export class Session {
     if (!this.closed) this.connection.send(JSON.stringify(message));
   }
 
-  fail(reason: ErrorReason): void {
+  /** detail は記録にだけ残す。相手には、上限の数を教えない。 */
+  fail(reason: ErrorReason, detail?: string): void {
     this.send({ type: "error", reason });
-    this.close();
+    this.close(detail ? `${reason} ${detail}` : reason);
   }
 
   /** こちらから閉じるときも、相手から切れたときも呼ぶ。 */
-  close(): void {
+  close(endedBy?: string): void {
     if (this.closed) return;
+    this.endedBy = endedBy;
     this.closed = true;
     this.connection.close();
     this.#onClose();

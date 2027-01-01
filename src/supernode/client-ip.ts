@@ -34,6 +34,11 @@ export function limitKey(ip: string): string {
   return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
 }
 
+/** 記録に残す形。人を特定しにくいよう、末尾を隠す。 */
+export function maskIp(ip: string): string {
+  return isIP(ip) === 6 ? `${limitKey(ip).split(":").slice(0, 3).join(":")}::x` : ip.replace(/\d+$/, "x");
+}
+
 /** IPv6 の形で書かれた IPv4 を、IPv4 に戻す。 */
 function plain(ip: string): string {
   return /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1] ?? ip;
