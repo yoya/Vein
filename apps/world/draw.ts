@@ -24,7 +24,7 @@ const DOT = 4.5;
 export function multiply(a: Matrix, b: Matrix): Matrix {
   const out = new Float32Array(16);
   for (let c = 0; c < 16; c += 4) {
-    const [x, y, z, w] = [b[c]!, b[c + 1]!, b[c + 2]!, b[c + 3]!];
+    const x = b[c]!, y = b[c + 1]!, z = b[c + 2]!, w = b[c + 3]!;
     for (let r = 0; r < 4; r++) out[c + r] = a[r]! * x + a[4 + r]! * y + a[8 + r]! * z + a[12 + r]! * w;
   }
   return out;
@@ -296,12 +296,12 @@ export class Painter {
   readonly #gl: WebGL2RenderingContext;
   /** 空の色。遠くのものも、この色に近づく。 */
   sky: Vec;
-  #main!: WebGLProgram;
-  #outline!: WebGLProgram;
-  #backdrop!: WebGLProgram;
-  #bloom!: WebGLProgram;
+  #main!: Program;
+  #outline!: Program;
+  #backdrop!: Program;
+  #bloom!: Program;
   #empty!: WebGLVertexArrayObject;
-  #shadow!: WebGLProgram;
+  #shadow!: Program;
   #target!: WebGLFramebuffer;
   #still: Buffers[] = [];
   #moving: Buffers[] = [];
@@ -339,51 +339,48 @@ export class Painter {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.#target);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(this.#shadow);
-    this.#matrix(this.#shadow, "view", sun);
+    this.#shadow.use();
+    this.#shadow.matrix("view", sun);
     this.#drawAll();
 
     const { clientWidth, clientHeight } = this.#canvas;
     const ratio = Math.min(devicePixelRatio, 2);
     const [width, height] = [Math.max(1, Math.round(clientWidth * ratio)), Math.max(1, Math.round(clientHeight * ratio))];
     if (this.#canvas.width !== width || this.#canvas.height !== height) Object.assign(this.#canvas, { width, height });
-    this.#view = multiply(perspective(width / height), lookAt(eye, target));
+    const basis = axes(normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]));
+    this.#view = multiply(perspective(width / height), lookAt(eye, basis));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     const sky: Vec = [this.sky[0] * PAPER[0], this.sky[1] * PAPER[1], this.sky[2] * PAPER[2]];
     gl.clearColor(...sky, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.#drawSky(eye, target, width / height, sky);
-    gl.useProgram(this.#main);
-    this.#matrix(this.#main, "view", this.#view);
-    this.#matrix(this.#main, "sun", sun);
-    for (const [name, value] of [["eye", eye], ["sky", sky], ["light", SUN], ["paper", PAPER]] as const) {
-      gl.uniform3fv(gl.getUniformLocation(this.#main, name), value as Vec & Float32List);
-    }
-    gl.uniform1f(gl.getUniformLocation(this.#main, "cell"), DOT * ratio);
-    this.#drawAll(gl.getUniformLocation(this.#main, "sketch"));
+    this.#drawSky(basis, width / height, sky);
+    this.#main.use();
+    this.#main.matrix("view", this.#view);
+    this.#main.matrix("sun", sun);
+    this.#main.vector("eye", eye);
+    this.#main.vector("sky", sky);
+    gl.uniform1f(this.#main.location("cell"), DOT * ratio);
+    this.#drawAll(this.#main.location("sketch"));
     this.#drawOutline(eye, sky);
-    this.#drawBloom(eye, target);
+    this.#drawBloom(eye, basis);
   }
 
   #drawOutline(eye: Vec, sky: Vec): void {
-    const gl = this.#gl;
-    gl.useProgram(this.#outline);
-    this.#matrix(this.#outline, "view", this.#view);
-    for (const [name, value] of [["eye", eye], ["sky", sky]] as const) {
-      gl.uniform3fv(gl.getUniformLocation(this.#outline, name), value as Vec & Float32List);
-    }
+    this.#outline.use();
+    this.#outline.matrix("view", this.#view);
+    this.#outline.vector("eye", eye);
+    this.#outline.vector("sky", sky);
     this.#drawAll();
   }
 
-  #drawBloom(eye: Vec, target: Vec): void {
+  #drawBloom(eye: Vec, [right, up]: Basis): void {
     const gl = this.#gl;
-    const [right, up] = axes(normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]));
-    gl.useProgram(this.#bloom);
-    this.#matrix(this.#bloom, "view", this.#view);
-    for (const [name, value] of [["eye", eye], ["right", right], ["up", up]] as const) {
-      gl.uniform3fv(gl.getUniformLocation(this.#bloom, name), value as Vec & Float32List);
-    }
+    this.#bloom.use();
+    this.#bloom.matrix("view", this.#view);
+    this.#bloom.vector("eye", eye);
+    this.#bloom.vector("right", right);
+    this.#bloom.vector("up", up);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -397,15 +394,15 @@ export class Painter {
     gl.disable(gl.BLEND);
   }
 
-  #drawSky(eye: Vec, target: Vec, aspect: number, sky: Vec): void {
+  #drawSky([right, up, back]: Basis, aspect: number, sky: Vec): void {
     const gl = this.#gl;
-    const [right, up, back] = axes(normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]));
-    gl.useProgram(this.#backdrop);
-    for (const [name, value] of [["right", right], ["up", up], ["back", back], ["sky", sky], ["light", SUN], ["paper", PAPER]] as const) {
-      gl.uniform3fv(gl.getUniformLocation(this.#backdrop, name), value as Vec & Float32List);
-    }
+    this.#backdrop.use();
+    this.#backdrop.vector("right", right);
+    this.#backdrop.vector("up", up);
+    this.#backdrop.vector("back", back);
+    this.#backdrop.vector("sky", sky);
     const f = focal(aspect);
-    gl.uniform2f(gl.getUniformLocation(this.#backdrop, "wide"), aspect / f, 1 / f);
+    gl.uniform2f(this.#backdrop.location("wide"), aspect / f, 1 / f);
     gl.bindVertexArray(this.#empty);
     gl.disable(gl.DEPTH_TEST);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -431,6 +428,11 @@ export class Painter {
     this.#bloom = link(gl, BLOOM_VERTEX, BLOOM_FRAGMENT);
     this.#outline = link(gl, OUTLINE_VERTEX, OUTLINE_FRAGMENT);
     this.#shadow = link(gl, VERTEX, SHADOW_FRAGMENT);
+    for (const program of [this.#main, this.#backdrop]) {
+      program.use();
+      program.vector("light", SUN);
+      program.vector("paper", PAPER);
+    }
     const depth = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, depth);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE);
@@ -477,6 +479,7 @@ export class Painter {
     for (const buffer of buffers) {
       const { numbers, count } = parts.data.get(buffer.shape)!;
       buffer.count = count;
+      if (count === 0) continue;
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer.numbers);
       gl.bufferData(gl.ARRAY_BUFFER, numbers.subarray(0, count * STRIDE), usage);
     }
@@ -484,21 +487,21 @@ export class Painter {
 
   /** sketch は、塗りむらを付けるかを渡す所。動くもの（人など）には付けない。 */
   #drawAll(sketch: WebGLUniformLocation | null = null): void {
-    for (const buffer of [...this.#still, ...this.#moving]) {
-      const { shape, array, count } = buffer;
-      if (count === 0) continue;
-      this.#gl.uniform1f(sketch, this.#still.includes(buffer) ? 1 : 0);
-      this.#gl.bindVertexArray(array);
-      this.#gl.drawArraysInstanced(this.#gl.TRIANGLES, 0, this.#lengths.get(shape)!, count);
+    const gl = this.#gl;
+    for (const buffers of [this.#still, this.#moving]) {
+      if (sketch) gl.uniform1f(sketch, buffers === this.#still ? 1 : 0);
+      for (const { shape, array, count } of buffers) {
+        if (count === 0) continue;
+        gl.bindVertexArray(array);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.#lengths.get(shape)!, count);
+      }
     }
-  }
-
-  #matrix(program: WebGLProgram, name: string, value: Matrix): void {
-    this.#gl.uniformMatrix4fv(this.#gl.getUniformLocation(program, name), false, value);
   }
 }
 
-function link(gl: WebGL2RenderingContext, ...sources: [string, string]): WebGLProgram {
+type Program = ReturnType<typeof link>;
+
+function link(gl: WebGL2RenderingContext, ...sources: [string, string]) {
   const program = gl.createProgram();
   sources.forEach((source, i) => {
     const shader = gl.createShader(i === 0 ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER)!;
@@ -508,7 +511,18 @@ function link(gl: WebGL2RenderingContext, ...sources: [string, string]): WebGLPr
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(shader) ?? "");
   });
   gl.linkProgram(program);
-  return program;
+  // uniform の場所はプログラムごとに一度だけ調べる。コンテキスト復旧時は link からやり直す。
+  const locations = new Map<string, WebGLUniformLocation | null>();
+  function location(name: string) {
+    if (!locations.has(name)) locations.set(name, gl.getUniformLocation(program, name));
+    return locations.get(name) ?? null;
+  }
+  return {
+    use: () => gl.useProgram(program),
+    location,
+    matrix: (name: string, value: Matrix) => gl.uniformMatrix4fv(location(name), false, value),
+    vector: (name: string, value: Vec) => gl.uniform3f(location(name), ...value),
+  };
 }
 
 /** 三角形の頂点の、位置と向き。 */
@@ -556,14 +570,15 @@ function normalize([x, y, z]: Vec): Vec {
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
+type Basis = [right: Vec, up: Vec, back: Vec];
+
 /** back は、見る向きの逆。 */
-function axes(back: Vec): [Vec, Vec, Vec] {
+function axes(back: Vec): Basis {
   const right = normalize(cross([0, 1, 0], back));
   return [right, cross(back, right), back];
 }
 
-function lookAt(eye: Vec, target: Vec): Matrix {
-  const [r, u, b] = axes(normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]));
+function lookAt(eye: Vec, [r, u, b]: Basis): Matrix {
   return new Float32Array([r[0], u[0], b[0], 0, r[1], u[1], b[1], 0, r[2], u[2], b[2], 0, -dot(r, eye), -dot(u, eye), -dot(b, eye), 1]);
 }
 

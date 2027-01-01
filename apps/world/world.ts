@@ -123,9 +123,11 @@ let sent = "";
 function publish(scope: "all" | "near"): void {
   const { x, y, z, yaw, hue, act, animal } = mine.pose;
   const pose = { x: round(x), y: round(y), z: round(z), yaw: round(yaw), hue, act, animal };
-  const text = JSON.stringify(pose);
-  if (scope === "near" && text === sent) return;
-  if (scope === "near") sent = text;
+  if (scope === "near") {
+    const text = JSON.stringify(pose);
+    if (text === sent) return;
+    sent = text;
+  }
   room.publish(POSE, pose, { scope });
 }
 const sendAll = setInterval(() => publish("all"), 1000);
@@ -135,11 +137,18 @@ publish("all");
 /** 近い人を選ぶ。境目で入れ替わり続けないよう、今の相手を少し優先する。 */
 let near: string[] = [];
 function chooseNear(): void {
-  for (const [nodeId, { avatar }] of people) if (performance.now() - avatar.heardAt > LOST) remove(nodeId);
-  const distance = ({ avatar: { pose } }: Person) => Math.hypot(pose.x - mine.pose.x, pose.z - mine.pose.z);
-  const next = [...people]
-    .map(([nodeId, person]) => ({ nodeId, far: distance(person) * (near.includes(nodeId) ? 0.8 : 1) }))
-    .filter(({ far }) => far < NEAR)
+  const now = performance.now();
+  const candidates: { nodeId: string; far: number }[] = [];
+  for (const [nodeId, { avatar }] of people) {
+    if (now - avatar.heardAt > LOST) {
+      remove(nodeId);
+      continue;
+    }
+    const { x, z } = avatar.pose;
+    const far = Math.hypot(x - mine.pose.x, z - mine.pose.z) * (near.includes(nodeId) ? 0.8 : 1);
+    if (far < NEAR) candidates.push({ nodeId, far });
+  }
+  const next = candidates
     .sort((a, b) => a.far - b.far)
     .slice(0, MAX_NEAR)
     .map(({ nodeId }) => nodeId);
@@ -389,23 +398,25 @@ function walk(seconds: number): void {
 // ---- 描く ----
 
 const parts = new Parts();
-function draw(time: number): void {
+function draw(time: number, everyone: Person[]): void {
   const { x, y, z } = mine.pose;
   const target: Vec = [x, y + 1.3, z];
-  const at = (far: number): Vec => [
-    x + Math.sin(look.yaw) * Math.cos(look.pitch) * far, y + 1.3 + Math.sin(look.pitch) * far, z + Math.cos(look.yaw) * Math.cos(look.pitch) * far,
-  ];
+  const horizontal = Math.cos(look.pitch);
+  const dx = Math.sin(look.yaw) * horizontal;
+  const dy = Math.sin(look.pitch);
+  const dz = Math.cos(look.yaw) * horizontal;
+  const at = (far: number): Vec => [x + dx * far, target[1] + dy * far, z + dz * far];
   let far = 1;
   while (far < look.far && !land.isInside(...at(far + 0.3))) far += 0.3;
   parts.clear();
   const eye = at(Math.min(far, look.far));
-  for (const { avatar } of [me, ...people.values()]) {
+  for (const { avatar } of everyone) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
   land.moving?.(parts, new Date());
   painter!.draw({ eye, target }, parts);
 
-  for (const person of [me, ...people.values()]) {
+  for (const person of everyone) {
     const { pose } = person.avatar;
     const far = Math.hypot(pose.x - eye[0], pose.z - eye[2]);
     const point = far < 45 ? painter!.project([pose.x, pose.y + 2, pose.z]) : undefined;
@@ -435,7 +446,8 @@ function frame(time: number): void {
   walk(seconds);
   for (const { avatar } of people.values()) avatar.step(seconds);
   placeVoices();
-  for (const person of [me, ...people.values()]) {
+  const everyone = [me, ...people.values()];
+  for (const person of everyone) {
     if (person.quietAt && performance.now() > person.quietAt) {
       person.label.firstElementChild!.textContent = "";
       person.quietAt = 0;
@@ -445,7 +457,7 @@ function frame(time: number): void {
   const frameElement = window.frameElement;
   const covered = window.name === "vein-room" ? !frameElement?.classList.contains("shown") : document.querySelector("iframe.shown");
   if (covered) return;
-  if (painter) draw(time);
+  if (painter) draw(time, everyone);
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
   drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
 }
