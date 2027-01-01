@@ -22,7 +22,7 @@ export function movedTo(url: string): string | undefined {
 /** 画面を配るときに付ける。ほかのサイトに埋め込まれて、知らずに「入る」を押させられるのも防ぐ。自分自身は、左の欄で選んだルームを重ねるために埋め込む。 */
 export const PAGE_HEADERS = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; connect-src wss:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob:; media-src blob:; connect-src wss:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };

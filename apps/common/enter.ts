@@ -6,6 +6,7 @@ import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
 import { avatarFields } from "./avatar.ts";
 import { deviceTypes, startDevices } from "./devices.ts";
 import { landField, landTypes, startLand } from "./land.ts";
+import { musicTypes, startMusic } from "./music.ts";
 import { FRAME, chooseRoom, isPast, keepLand, pastLand, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
@@ -165,7 +166,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
       const person = localStorage.getItem("person") ?? undefined;
-      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes } };
+      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes, ...musicTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
@@ -380,7 +381,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     const href = `./${page}${location.hash}`;
     others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
   }
-  document.querySelector("header")!.replaceChildren(roomName, copy, me, people, others, status);
+  document.querySelector("header")!.replaceChildren(roomName, copy, me, people, startMusic(room), others, status);
 
   const blocked = new Set<string>();
   /** 自分が作成者のとき、抜けたら引き継ぐ人。 */
