@@ -1,6 +1,7 @@
 // 文字とファイルのチャット。
 
 import { MY_ICON, button, enterRoom, explain, iconOf, isMine } from "../common/enter.ts";
+import { isBoxSong } from "../common/music.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;
@@ -85,6 +86,7 @@ const shown = new Map<string, HTMLElement>();
 room.on("file-remove", ({ id }) => shown.get(id)?.replaceChildren("送った人がファイルを消しました"));
 
 room.on("file", (file) => {
+  if (isBoxSong(file)) return; // 3D で、置いた所の近くにいる人だけが聴く。
   const post = addTheirs(file.from, "", file.at);
   shown.set(file.id, post);
   if (!isAllowed(file.name)) {

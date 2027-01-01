@@ -847,11 +847,14 @@ const tests = {
       const world = await openFrame(`/world?name=${name}${invite.slice(invite.indexOf("#"))}`);
       const { page } = world;
       await until("名前の欄が出る", () => world.find("dialog[open]"));
-      const { Audio } = page;
+      const { Audio, PannerNode } = page;
       const made = [];
       page.Audio = function (...args) {
         made.push(new Audio(...args));
         return made.at(-1);
+      };
+      page.PannerNode = function (...args) {
+        return (world.place = new PannerNode(...args)); // 声がなければ、箱の分だけ。
       };
       await enter(world);
       await until("3D が動き出す", () => world.text("#near"));
@@ -861,6 +864,8 @@ const tests = {
     };
     const a = await open("Ann");
     const b = await open("Ben");
+    const chat = await openChat("Cat", invite);
+    await enter(chat);
     // 遠くに、曲の入ったものがある。
     const far = { id: "far", x: 0, y: 0, z: -57, yaw: 0, list: { songs: [{ id: "x/1", name: "遠い曲", ms: 60_000, at: 1 }], gone: [], play: { n: 1, id: "x/1", at: 1 } } };
     await plain.send(TYPE, far);
@@ -876,6 +881,15 @@ const tests = {
       !a.box.paused && !b.box.paused && a.box.currentTime > 1 && a.box.duration === 60 && b.box.duration === 60 && Math.abs(a.box.currentTime - b.box.currentTime) < 0.3);
     check(a.text("#box") === "♪ 曲を選ぶ" && !a.find("#box-panel").hidden, "操作する欄が出ない");
     check(b.bgm.volume < loud && a.bgm.volume < b.bgm.volume + 0.01, `BGM が小さくならない：${a.bgm.volume} と ${b.bgm.volume}`);
+    /** その距離での、聞こえる大きさ。100% なら 1。 */
+    const loudness = ({ place }) => {
+      const far = Math.hypot(place.positionX.value, place.positionY.value, place.positionZ.value);
+      return 1 - Math.max(0, far - place.refDistance) / (place.maxDistance - place.refDistance);
+    };
+    check(a.place.distanceModel === "linear" && a.place.refDistance === 3.5 && a.place.maxDistance === 20, "小さくなり方が違う");
+    await until("置いた人のそばでは 100%", () => loudness(a) === 1);
+    await until("BGM の曲はチャットに出る", () => chat.text("#log").includes("背景.wav"));
+    check(!chat.text("#log").includes("箱の曲") && !a.text("#log").includes("箱の曲") && !b.text("#log").includes("箱の曲"), "箱の曲が、送られたファイルとして出た");
     const box = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
     check(box.list.songs.length === 1 && Math.hypot(box.x, box.z) < 10, "置いた所が違う");
 
@@ -885,7 +899,7 @@ const tests = {
     await plain.send(TYPE, box); // 遅れて届いた、古い知らせ。
     await sleep(500);
     check(a.text("#box") === "♪ 置く" && b.box.paused, "片付けたものが戻った");
-    for (const world of [a, b]) world.frame.remove();
+    for (const x of [a, b, chat]) x.frame.remove();
   },
 
   async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {

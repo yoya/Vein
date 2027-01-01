@@ -8,6 +8,9 @@ import type { Playlist, Song } from "./playlist.ts";
 
 const BGM = "org.example.music";
 const KINDS = ["mp3", "m4a", "aac", "wav", "ogg", "opus", "flac"];
+/** 3D に置いたミュージックボックスの曲に付ける MIME 型。受け取った側は、これで見分けて、送られたファイルとしては見せない。 */
+const BOX_SONG = "application/x-vein-box-song";
+export const isBoxSong = ({ mime }: Pick<IncomingFile, "mime">): boolean => mime === BOX_SONG;
 /** これよりずれたら、位置を合わせ直す（ミリ秒）。 */
 const MAX_DRIFT = 150;
 /** 位置を合わせ直してから、落ち着くまで。 */
@@ -79,6 +82,7 @@ export class Player {
   /** 聴きたいか。公開ルームでは、見知らぬ人の曲が急に鳴らないように、押すまで鳴らさない。 */
   wanted: boolean;
   readonly #room: Room;
+  readonly #isBox: boolean;
   /** 曲がないときの説明。 */
   readonly #empty: string;
   #source: Source | undefined;
@@ -96,8 +100,9 @@ export class Player {
   readonly #volume: HTMLInputElement;
 
   /** key は、自分だけ消したことを覚える名前。 */
-  constructor(room: Room, key: string, empty: string) {
+  constructor(room: Room, key: "bgm" | "box", empty: string) {
     this.#room = room;
+    this.#isBox = key === "box";
     this.#empty = empty;
     this.wanted = room.kind === "private" && localStorage.getItem(key) !== "off";
     this.#listen = button("", () => {
@@ -147,7 +152,7 @@ export class Player {
     const controls = document.createElement("div");
     controls.append(this.#listen, this.#pause, this.#skip, add);
     const note = document.createElement("small");
-    note.textContent = "曲と再生する所は、全員で共通です。曲のファイルは、聴く人に送られ、チャットにも出ます。ほかの人に送ってよい曲だけを足してください。全員がルームを出ると消えます。";
+    note.textContent = `曲と再生する所は、全員で共通です。曲のファイルは、聴く人に送られ${this.#isBox ? "ます" : "、チャットにも出ます"}。ほかの人に送ってよい曲だけを足してください。全員がルームを出ると消えます。`;
     this.panel.className = "music";
     this.panel.append(this.#title, controls, loudness, this.#songs, problem, note, picker);
     players.add(this);
@@ -247,7 +252,7 @@ export class Player {
     if (source.list.songs.length >= MAX_SONGS) throw `曲は ${MAX_SONGS} 曲までです`;
     if (!KINDS.includes(file.name.split(".").pop()!.toLowerCase())) throw "音声のファイルではありません";
     const ms = await lengthOf(file);
-    const id = await this.#room.sendFile(file);
+    const id = await this.#room.sendFile(this.#isBox ? new File([file], file.name, { type: BOX_SONG }) : file);
     files.set(id, { blob: async () => file });
     const name = file.name.replace(/\.[^.]*$/, "").replace(/\p{Cc}/gu, "").slice(0, MAX_NAME);
     const time = this.#room.now();

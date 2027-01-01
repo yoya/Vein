@@ -4,10 +4,11 @@
 import { enterRoom, explain, iconOf, showName } from "../common/enter.ts";
 import { myAvatar, onAvatar } from "../common/avatar.ts";
 import { LANDS, onLand } from "../common/land.ts";
+import { isBoxSong } from "../common/music.ts";
 import type { Member } from "../../src/client/index.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
-import { BOX_HEARING, Boxes, MAX_BOXES, boxTypes } from "./box.ts";
+import { BOX_FULL, BOX_HEARING, Boxes, MAX_BOXES, boxTypes } from "./box.ts";
 import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
 import { landOf } from "./lands.ts";
@@ -244,7 +245,7 @@ function placeVoices(): void {
 
 const boxButton = get<HTMLButtonElement>("#box");
 const boxPanel = get("#box-panel");
-const boxPlace = new PannerNode(audio, { panningModel: "HRTF", distanceModel: "linear", refDistance: 2, maxDistance: BOX_HEARING, positionZ: -1 });
+const boxPlace = new PannerNode(audio, { panningModel: "HRTF", distanceModel: "linear", refDistance: BOX_FULL, maxDistance: BOX_HEARING, positionZ: -1 });
 audio.createMediaElementSource(boxes.player.audio).connect(boxPlace).connect(audio.destination);
 boxPanel.append(boxes.player.panel);
 
@@ -276,7 +277,7 @@ get("#box-remove").onclick = () => {
 function placeBox(): void {
   const { x, y, z } = mine.pose;
   const box = boxes.listen(x, y, z);
-  if (box) aim(boxPlace, box.x, box.y + 1, box.z);
+  if (box) aim(boxPlace, box.x, box.y, box.z);
   const near = atHand() !== undefined;
   const label = near ? "♪ 曲を選ぶ" : "♪ 置く";
   if (boxButton.textContent !== label) boxButton.textContent = label;
@@ -301,7 +302,9 @@ room.on("message", ({ from, type, data, past }) => {
   write(`${from.name || "名前不明"}: ${data.text}`, from);
   if (!past) say(people.get(from.nodeId), data.text);
 });
-room.on("file", ({ from, name }) => write(`${from.name || "名前不明"} が ${name} を送りました（チャットで開けます）`, from));
+room.on("file", (file) => {
+  if (!isBoxSong(file)) write(`${file.from.name || "名前不明"} が ${file.name} を送りました（チャットで開けます）`, file.from);
+});
 get<HTMLFormElement>("#say").onsubmit = async (event) => {
   event.preventDefault();
   const input = get<HTMLInputElement>("#say input");

@@ -6,6 +6,7 @@
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";
 import { button, groupPeople, isMine } from "./enter.ts";
+import { isBoxSong } from "./music.ts";
 import { landField } from "./land.ts";
 
 export const FRAME = "vein-room";
@@ -172,7 +173,7 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
       entry.unread++;
       show();
     };
-    room.on("file", count);
+    room.on("file", (file) => !isBoxSong(file) && count(file));
     room.on("message", (message) => message.type === "vein.text" && count(message));
     room.on("value", ({ type, from, data }) => {
       if (type !== KNOWN) return;
