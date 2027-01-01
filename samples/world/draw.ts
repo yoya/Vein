@@ -17,10 +17,9 @@ const FOV = 1;
 
 export function multiply(a: Matrix, b: Matrix): Matrix {
   const out = new Float32Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      for (let k = 0; k < 4; k++) out[c * 4 + r]! += a[k * 4 + r]! * b[c * 4 + k]!;
-    }
+  for (let c = 0; c < 16; c += 4) {
+    const [x, y, z, w] = [b[c]!, b[c + 1]!, b[c + 2]!, b[c + 3]!];
+    for (let r = 0; r < 4; r++) out[c + r] = a[r]! * x + a[4 + r]! * y + a[8 + r]! * z + a[12 + r]! * w;
   }
   return out;
 }
@@ -56,7 +55,10 @@ export class Parts {
       list.numbers = larger;
     }
     list.numbers.set(matrix, at);
-    list.numbers.set([...color, glow], at + 16);
+    list.numbers[at + 16] = color[0];
+    list.numbers[at + 17] = color[1];
+    list.numbers[at + 18] = color[2];
+    list.numbers[at + 19] = glow;
   }
 }
 

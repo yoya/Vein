@@ -27,12 +27,13 @@
   #stick { position: absolute; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; background: #0002; border: 2px solid #fff8; pointer-events: none; }
   #stick::after { content: ""; position: absolute; inset: 2rem; border-radius: 50%; background: #fffc; transform: translate(var(--x), var(--y)); }
   #panel { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); pointer-events: none; }
-  #panel form, #panel button, #panel input { pointer-events: auto; }
+  #panel form, #panel button, #panel label, #panel input { pointer-events: auto; }
   #log { max-width: 24rem; max-height: 8rem; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; }
   #log p { margin: 0.1rem 0; padding: 0.1rem 0.6rem; overflow-wrap: anywhere; border-radius: 0.6rem; background: #0006; color: #fff; font-size: 0.85rem; }
   #tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
   #tools label { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.8rem; pointer-events: auto; border: 1px solid var(--line); border-radius: var(--round); background: var(--card); }
   #tools input { width: 5rem; }
+  #tools select { border: 0; background: transparent; color: inherit; font: inherit; }
   #near { padding: 0.1rem 0.6rem; border-radius: 0.6rem; background: #0006; color: #fff; font-size: 0.85rem; }
   #near:empty { display: none; }
   #say { display: flex; gap: 0.5rem; }
@@ -51,6 +52,7 @@
       <button id="wave">手を振る</button>
       <button id="dance">踊る</button>
       <button id="jump">跳ぶ</button>
+      <label>動物 <select id="animal"></select></label>
       <label>服の色 <input id="hue" type="range" min="0" max="359"></label>
       <span id="near" role="status"></span>
     </div>

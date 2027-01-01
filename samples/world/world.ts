@@ -3,6 +3,7 @@
 
 import { enterRoom, explain } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
+import { ANIMALS, animalOf } from "./animal.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
 import { Painter, Parts } from "./draw.ts";
@@ -22,6 +23,8 @@ const GRAVITY = 20;
 /** この間、様子が届かない人は消す。ブロックした人も、届かなくなるので消える。 */
 const LOST = 10_000;
 const BUBBLE = 8000;
+/** カメラからこの距離までの人は、細部も描く。 */
+const FINE = 14;
 const SKY: Vec = [0.72, 0.87, 0.93];
 
 const get = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -29,6 +32,7 @@ const view = get("#view");
 const scene = get<HTMLCanvasElement>("#scene");
 const talk = get<HTMLButtonElement>("#talk");
 const hue = get<HTMLInputElement>("#hue");
+const animal = get<HTMLSelectElement>("#animal");
 const log = get("#log");
 
 const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
@@ -66,6 +70,7 @@ const start = Math.random() * Math.PI * 2;
 const me = addPerson(undefined, {
   x: Math.sin(start) * 7, y: 0, z: Math.cos(start) * 7, yaw: start,
   hue: Number(localStorage.getItem("hue") ?? Math.floor(Math.random() * 360)), act: "",
+  animal: animalOf(localStorage.getItem("animal") ?? undefined, Math.floor(Math.random() * 360)),
 });
 const mine = me.avatar;
 
@@ -90,8 +95,8 @@ function remove(nodeId: string): void {
 const round = (value: number) => Math.round(value * 100) / 100;
 let sent = "";
 function publish(scope: "all" | "near"): void {
-  const { x, y, z, yaw, hue, act } = mine.pose;
-  const pose = { x: round(x), y: round(y), z: round(z), yaw: round(yaw), hue, act };
+  const { x, y, z, yaw, hue, act, animal } = mine.pose;
+  const pose = { x: round(x), y: round(y), z: round(z), yaw: round(yaw), hue, act, animal };
   const text = JSON.stringify(pose);
   if (scope === "near" && text === sent) return;
   if (scope === "near") sent = text;
@@ -271,6 +276,13 @@ let waveUntil = 0;
 get("#jump").onclick = jump;
 get("#wave").onclick = () => act("wave");
 get("#dance").onclick = () => act("dance");
+animal.append(...Object.entries(ANIMALS).map(([id, { name }]) => new Option(name, id)));
+animal.value = mine.pose.animal!;
+animal.onchange = () => {
+  mine.pose = { ...mine.pose, animal: animal.value };
+  localStorage.setItem("animal", animal.value);
+  scene.focus(); // すぐに歩けるように。
+};
 hue.value = String(mine.pose.hue);
 hue.oninput = () => {
   mine.pose = { ...mine.pose, hue: Number(hue.value) };
@@ -350,15 +362,17 @@ function walk(seconds: number): void {
 const parts = new Parts();
 function draw(time: number): void {
   const { x, y, z } = mine.pose;
-  const target: Vec = [x, y + 1.6, z];
+  const target: Vec = [x, y + 1.3, z];
   const at = (far: number): Vec => [
-    x + Math.sin(look.yaw) * Math.cos(look.pitch) * far, y + 1.6 + Math.sin(look.pitch) * far, z + Math.cos(look.yaw) * Math.cos(look.pitch) * far,
+    x + Math.sin(look.yaw) * Math.cos(look.pitch) * far, y + 1.3 + Math.sin(look.pitch) * far, z + Math.cos(look.yaw) * Math.cos(look.pitch) * far,
   ];
   let far = 1;
   while (far < look.far && !isInside(...at(far + 0.3))) far += 0.3;
   parts.clear();
-  for (const { avatar } of [me, ...people.values()]) avatar.draw(parts, time / 1000);
   const eye = at(Math.min(far, look.far));
+  for (const { avatar } of [me, ...people.values()]) {
+    avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
+  }
   painter!.draw({ eye, target }, parts);
 
   for (const person of [me, ...people.values()]) {

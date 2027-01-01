@@ -770,6 +770,12 @@ const tests = {
     a.find("#say input").value = "やあ";
     a.find("#say button").click();
     await until("文字を送れる", () => far.got("message").some((m) => m.data.text === "やあ"));
+    const animal = a.find("#animal");
+    for (const { value } of animal.options) {
+      animal.value = value;
+      animal.dispatchEvent(new a.page.Event("change"));
+      await until(`${value} になったことが伝わる`, () => last().animal === value);
+    }
     a.find("#dance").click();
     await until("踊りが伝わる", () => last().act === "dance");
     far.leave();

@@ -1,7 +1,8 @@
 // 人の姿と動き。位置はとびとびに届くので、次に届くころまでかけて、なめらかに動かす。
 
-import { multiply, place } from "./draw.ts";
-import type { Matrix, Parts, Vec } from "./draw.ts";
+import { animalOf, drawAnimal } from "./animal.ts";
+import { place } from "./draw.ts";
+import type { Parts, Vec } from "./draw.ts";
 import { RADIUS } from "./town.ts";
 
 /** 全員に送る、自分の様子。 */
@@ -13,19 +14,20 @@ export interface Pose {
   /** 服の色相。0〜359。 */
   hue: number;
   act: Act;
+  /** 動物の種類。前の版は送らない。 */
+  animal?: string;
 }
 export type Act = "" | "wave" | "dance";
 
 const MAX_Y = 30;
 /** これより離れた所に移ったら、歩かせずに、すぐ移す。 */
 const JUMP = 15;
-const SKIN: Vec = [0.96, 0.8, 0.67];
-const DARK: Vec = [0.16, 0.18, 0.2];
 
 export function isPose(data: unknown): data is Pose {
-  const { x, y, z, yaw, hue, act } = (data ?? {}) as Partial<Pose>;
+  const { x, y, z, yaw, hue, act, animal } = (data ?? {}) as Partial<Pose>;
   return [x, y, z, yaw].every(Number.isFinite) && Math.hypot(x!, z!) <= RADIUS + 1 && y! >= 0 && y! <= MAX_Y &&
-    Number.isInteger(hue) && hue! >= 0 && hue! < 360 && (act === "" || act === "wave" || act === "dance");
+    Number.isInteger(hue) && hue! >= 0 && hue! < 360 && (act === "" || act === "wave" || act === "dance") &&
+    (animal === undefined || (typeof animal === "string" && animal.length <= 20));
 }
 
 export class Avatar {
@@ -75,35 +77,19 @@ export class Avatar {
     this.pose = pose;
   }
 
-  draw(parts: Parts, time: number): void {
-    const { x, y, z, yaw, hue, act } = this.pose;
+  /** fine を false にすると、遠くでは見えない細部を省く。 */
+  draw(parts: Parts, time: number, fine = true): void {
+    const { x, y, z, yaw, hue, act, animal } = this.pose;
     const dancing = act === "dance";
     const beat = time * 7;
     const swing = Math.sin(this.#stride) * 0.8 * this.#speed;
     const bounce = Math.abs(Math.cos(this.#stride)) * 0.06 * this.#speed + (dancing ? Math.abs(Math.sin(beat)) * 0.15 : 0);
-    const body = place([x, y + bounce, z], [1, 1, 1], yaw + (dancing ? Math.sin(beat / 2) * 0.5 : 0), 0, dancing ? Math.sin(beat) * 0.1 : 0);
-    const cloth = color(hue, 0.55, 0.55);
-    const trousers = color(hue, 0.3, 0.3);
-    const add = (shape: "ball" | "tube", at: Vec, size: Vec, paint: Vec, parent: Matrix = body) =>
-      parts.add(shape, multiply(parent, place(at, size)), paint);
-
-    add("tube", [0, 0.95, 0], [0.46, 0.5, 0.34], cloth);
-    add("ball", [0, 1.2, 0], [0.48, 0.3, 0.36], cloth);
-    add("ball", [0, 0.7, 0], [0.46, 0.26, 0.34], trousers);
-    add("ball", [0, 1.56, 0], [0.5, 0.52, 0.48], SKIN);
-    add("ball", [0, 1.65, 0.04], [0.55, 0.45, 0.52], color(hue + 30, 0.25, 0.22));
-    for (const side of [-1, 1]) {
-      add("ball", [side * 0.1, 1.55, -0.235], [0.06, 0.1, 0.04], DARK);
-      const leg = multiply(body, place([side * 0.12, 0.68, 0], [1, 1, 1], 0, side * swing));
-      add("tube", [0, -0.3, 0], [0.18, 0.6, 0.18], trousers, leg);
-      add("ball", [0, -0.6, -0.05], [0.2, 0.15, 0.32], DARK, leg);
-      const raised = dancing ? 2.2 + Math.sin(beat + side) * 0.5 : act === "wave" && side === 1 ? 2.6 + Math.sin(time * 12) * 0.35 : 0.15;
-      const arm = multiply(body, place([side * 0.25, 1.22, 0], [1, 1, 1], 0, -side * swing, side * raised));
-      add("tube", [0, -0.24, 0], [0.13, 0.48, 0.13], cloth, arm);
-      add("ball", [0, -0.5, 0], [0.15, 0.15, 0.15], SKIN, arm);
-    }
-    // 話すと、口が開く。
-    add("ball", [0, 1.42, -0.222], [0.12, 0.02 + this.loud * 0.12, 0.04], [0.55, 0.2, 0.2]);
+    // 歩くと、左右に揺れる。
+    const roll = dancing ? Math.sin(beat) * 0.12 : Math.sin(this.#stride) * 0.07 * this.#speed;
+    const body = place([x, y + bounce, z], [1, 1, 1], yaw + (dancing ? Math.sin(beat / 2) * 0.5 : 0), 0, roll);
+    const raise = (side: number) =>
+      dancing ? 1.9 + Math.sin(beat + side) * 0.5 : act === "wave" && side === 1 ? 2 + Math.sin(time * 12) * 0.35 : 0.5;
+    drawAnimal(parts, body, animalOf(animal, hue), { cloth: color(hue, 0.55, 0.6), swing, raise: [raise(-1), raise(1)], loud: this.loud, time, fine });
   }
 }
 
