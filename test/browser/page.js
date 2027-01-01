@@ -206,6 +206,9 @@ const enter = (chat, roomName = "試験") => until("入る", () => {
   chat.find("dialog button:enabled")?.click();
 });
 
+/** 入っている自分の名前。ボタンの説明に出る。 */
+const myName = (app) => app.find("#me")?.title.split(" として")[0];
+
 /** 枠の中での保存を、枠の中だけに閉じ込め、本人の鍵を差し替える。保存先は、並んで動くほかの試験と共通なので。 */
 function usePerson({ page }, person = null) {
   const stored = { person };
@@ -785,12 +788,20 @@ const tests = {
     a.find("#say input").value = "やあ";
     a.find("#say button").click();
     await until("文字を送れる", () => far.got("message").some((m) => m.data.text === "やあ"));
-    const animal = a.find("#animal");
+    check(!a.find("#tools select") && !a.find("#tools input"), "個別の設定が、下の欄に残った");
+    a.find("#me").click();
+    const animal = a.find("dialog .profile select");
+    check(animal.options.length === 8, "動物を選べない");
     for (const { value } of animal.options) {
       animal.value = value;
       animal.dispatchEvent(new a.page.Event("change"));
       await until(`${value} になったことが伝わる`, () => last().animal === value);
     }
+    const color = a.find("dialog .profile [type=range]");
+    color.value = "123";
+    color.dispatchEvent(new a.page.Event("input"));
+    await until("服の色が伝わる", () => last().hue === 123);
+    a.find("dialog").close();
     a.find("#dance").click();
     await until("踊りが伝わる", () => last().act === "dance");
     far.leave();
@@ -929,7 +940,7 @@ const tests = {
     rename("\u202e");
     await until("使えない名前を断る", () => b.text("dialog [role=alert]").includes("使えない文字"));
     rename("Robert");
-    await until("自分の名前が変わる", () => b.text("#me") === "Robert" && !b.find("dialog"));
+    await until("自分の名前が変わる", () => myName(b) === "Robert" && !b.find("dialog"));
     await until("相手にも伝わる", () => a.text("#log").includes("Bob が Robert に名前を変えました"));
     a.find("summary").click();
     check(a.text("header ul").includes("Robert"), "一覧の名前が古い");
@@ -948,7 +959,7 @@ const tests = {
     // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
     const again = await openFrame(`/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
-    await until("聞かれずに入る", () => again.text("#me") === "Robert" && a.text("summary") === "自分と 2 人");
+    await until("聞かれずに入る", () => myName(again) === "Robert" && a.text("summary") === "自分と 2 人");
     await until("後から入っても、ルーム名が分かる", () => again.text("#room") === "<b>作戦会議</b>");
     again.frame.remove();
     // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
@@ -1209,7 +1220,7 @@ const tests = {
     first.find("dialog form").requestSubmit();
     await until("続けて、一覧が出る", () => first.find("#rooms.lobby") && !first.find("dialog") && first.text("#rooms").includes("みんなの広場"));
     await enter(first);
-    await until("その名前で入る", () => first.text("#me") === "Alice" && first.page.location.pathname === "/");
+    await until("その名前で入る", () => myName(first) === "Alice" && first.page.location.pathname === "/");
     const again = await openFrame(`/${query}`);
     await until("次からは聞かない", () => again.find("#rooms.lobby") && !again.find("dialog"));
     again.frame.remove();
@@ -1256,7 +1267,7 @@ const tests = {
     await until("相手の一覧に出る", () => b.find("header li span > .icon:first-child")?.naturalWidth === 64);
     const seen = colors(b.find("header li .icon")).join();
     check(seen === "100,010", `真ん中を切り取っていない: ${seen}`);
-    check(a.find("#me > .icon:first-child") && a.find("dialog .my-icon .icon") && a.text("#me") === "Ann", "自分の名前に出ない");
+    check(a.find("#me > .icon:first-child") && a.find("dialog .my-icon .icon") && myName(a) === "Ann", "自分の名前に出ない");
     a.find("dialog").close();
 
     a.find("[name=text]").value = "こんにちは";
@@ -1311,7 +1322,7 @@ const tests = {
     answer("\u202e");
     await until("使えないルーム名を断る", () => a.text("dialog [role=alert]").includes("使えない文字"));
     answer("作戦会議");
-    await until("ルーム名が付く", () => a.text("#room") === "作戦会議" && a.text("#me") === "Alice" && !a.find("dialog"));
+    await until("ルーム名が付く", () => a.text("#room") === "作戦会議" && myName(a) === "Alice" && !a.find("dialog"));
     a.page.location.reload();
     await new Promise((resolve) => (a.frame.onload = resolve));
     await until("読み込み直しても残る", () => a.text("#room") === "作戦会議");
@@ -1334,7 +1345,7 @@ const tests = {
     // 全員が抜けたルームに、招待で最初に入る。
     sessionStorage.removeItem(`room@${hash}`);
     const back = await openFrame(`/${hash}`);
-    await until("名前は聞かず、ルーム名を聞く", () => back.text("#me") === "Alice" && back.text("dialog label").startsWith("ルーム名"));
+    await until("名前は聞かず、ルーム名を聞く", () => myName(back) === "Alice" && back.text("dialog label").startsWith("ルーム名"));
     back.find("dialog input").value = "二回目";
     back.find("dialog form").requestSubmit();
     await until("付く", () => back.text("#room") === "二回目" && !back.find("dialog"));

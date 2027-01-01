@@ -3,6 +3,7 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
+import { avatarFields } from "./avatar.ts";
 import { landField, landTypes, startLand } from "./land.ts";
 import { FRAME, chooseRoom, isPast, keepLand, pastLand, roomTypes, showRoom } from "./rooms.ts";
 
@@ -168,7 +169,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
         askNewName(ROOM_NAME, "", async (next) => {
           await room.setRoomName(next);
           if (!land) decideLand(select.value);
-        }, undefined, land ? undefined : label);
+        }, land ? undefined : label);
       }
       return room;
     } catch (error) {
@@ -228,7 +229,7 @@ function openQuestions(): { ask: Ask; close: () => void } {
 
 const ROOM_NAME = "ルーム名（全員に見えます）";
 /** 自分かルームの名前を変える欄を出す。change が失敗したら、理由を見せて、もう一度入れてもらう。also は、一緒に聞く欄。 */
-function askNewName(label: string, current: string, change: (name: string) => Promise<void>, more?: HTMLElement, also?: HTMLElement): void {
+function askNewName(label: string, current: string, change: (name: string) => Promise<void>, also?: HTMLElement): void {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>
@@ -238,9 +239,8 @@ function askNewName(label: string, current: string, change: (name: string) => Pr
     </form>`;
   const input = dialog.querySelector("input")!;
   input.value = current;
-  dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
+  dialog.querySelector("form")!.append(button(also ? "閉じる" : "やめる", () => dialog.close()));
   if (also) dialog.querySelector(".main")!.before(also);
-  if (more) dialog.append(more);
   dialog.onclose = () => dialog.remove();
   dialog.onsubmit = async (event) => {
     event.preventDefault();
@@ -248,7 +248,7 @@ function askNewName(label: string, current: string, change: (name: string) => Pr
       await change(input.value);
       dialog.close();
     } catch (error) {
-      dialog.querySelector("p")!.textContent = explain(error);
+      dialog.querySelector("[role=alert]")!.textContent = explain(error);
     }
   };
   document.body.append(dialog);
@@ -280,7 +280,11 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     name = next;
     showMe();
   };
-  const showMe = () => showName(me, { name, icon: room.icon });
+  /** 名前、アイコン、3D の姿、端末の登録は、このボタンの中だけで変える。 */
+  const showMe = () => {
+    me.replaceChildren(iconOf(room), "プロフ変更");
+    me.title = `${name || "名前不明"} として参加中${room.owner === room.nodeId ? "。あなたが作成者です" : ""}`;
+  };
   // 左の欄で開いた、ほかのルームの名前とアイコンも一緒に変える。
   const outer = window.name === FRAME ? parent : window;
   const devices = document.createElement("p");
@@ -291,10 +295,9 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   const settings = document.createElement("div");
   const iconRow = document.createElement("div");
   iconRow.className = "my-icon";
-  const problem = document.createElement("p");
-  problem.setAttribute("role", "alert");
   const picker = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", hidden: true });
   const changeIcon = async (image: Blob | undefined) => {
+    const problem = iconRow.closest("dialog")!.querySelector("[role=alert]")!;
     problem.textContent = "";
     try {
       await room.setIcon(image);
@@ -317,8 +320,9 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     iconRow.replaceChildren(iconOf(room), choose, ...(room.icon ? [button("外す", () => void changeIcon(undefined))] : []));
   };
   const about = document.createElement("p");
-  about.textContent = "画像は、小さく縮めて、ルームの全員に見せます。";
-  settings.append(iconRow, picker, about, problem, devices);
+  about.textContent = "画像は、小さく縮めて、ルームの全員に見せます。名前のほかは、選ぶとすぐに変わります。";
+  settings.className = "profile";
+  settings.append(iconRow, picker, ...avatarFields(), about, devices);
 
   const me = button("", () =>
     askNewName("自分の名前", name, async (next) => {
@@ -407,7 +411,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     const { mine, others } = groupPeople(room);
     const devices = mine.length ? count(mine.length + 1) : "";
     people.firstElementChild!.textContent = others.length ? `自分${devices}と ${others.length} 人` : `まだ自分だけ${devices}`;
-    me.title = room.owner === room.nodeId ? "あなたが作成者です。押すと、名前を変えられます" : "名前を変える";
+    showMe();
     people.lastElementChild!.replaceChildren(...others.map(row));
   };
   room.on("member-join", show);

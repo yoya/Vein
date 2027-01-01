@@ -1,10 +1,10 @@
 // デフォルメした動物の姿。頭を大きく、体と手足を小さくする。前は z の負の向き。
 
+import type { ANIMALS } from "../common/avatar.ts";
 import { multiply, place } from "./draw.ts";
 import type { Matrix, Parts, Shape, Vec } from "./draw.ts";
 
 interface Look {
-  name: string;
   fur: Vec;
   /** 口のまわりと、しっぽの先。 */
   pale: Vec;
@@ -22,23 +22,23 @@ const ORANGE: Vec = [0.97, 0.62, 0.2];
 const EYE: Vec = [0.13, 0.09, 0.1];
 const BROWN: Vec = [0.5, 0.3, 0.2];
 
-export const ANIMALS: Record<string, Look> = {
-  cat: { name: "ねこ", fur: [0.95, 0.72, 0.42], pale: WHITE, iris: [0.3, 0.55, 0.4], ears: "pointed", tail: "thin" },
-  dog: { name: "いぬ", fur: [0.87, 0.7, 0.5], pale: WHITE, limbs: [0.6, 0.42, 0.28], ears: "floppy", tail: "thin" },
-  rabbit: { name: "うさぎ", fur: [0.96, 0.93, 0.9], pale: WHITE, iris: [0.68, 0.28, 0.36], ears: "long", tail: "puff" },
-  bear: { name: "くま", fur: [0.62, 0.43, 0.3], pale: [0.9, 0.77, 0.6], ears: "round", tail: "puff" },
-  panda: { name: "パンダ", fur: WHITE, pale: WHITE, limbs: BLACK, ears: "round", tail: "puff" },
-  fox: { name: "きつね", fur: [0.93, 0.55, 0.25], pale: WHITE, limbs: [0.4, 0.26, 0.2], ears: "pointed", tail: "bushy" },
-  penguin: { name: "ペンギン", fur: [0.27, 0.35, 0.48], pale: WHITE, iris: [0.25, 0.42, 0.65], ears: "none", tail: "none" },
-  frog: { name: "かえる", fur: [0.52, 0.78, 0.38], pale: [0.85, 0.93, 0.66], ears: "none", tail: "none" },
+const LOOKS: Record<keyof typeof ANIMALS, Look> = {
+  cat: { fur: [0.95, 0.72, 0.42], pale: WHITE, iris: [0.3, 0.55, 0.4], ears: "pointed", tail: "thin" },
+  dog: { fur: [0.87, 0.7, 0.5], pale: WHITE, limbs: [0.6, 0.42, 0.28], ears: "floppy", tail: "thin" },
+  rabbit: { fur: [0.96, 0.93, 0.9], pale: WHITE, iris: [0.68, 0.28, 0.36], ears: "long", tail: "puff" },
+  bear: { fur: [0.62, 0.43, 0.3], pale: [0.9, 0.77, 0.6], ears: "round", tail: "puff" },
+  panda: { fur: WHITE, pale: WHITE, limbs: BLACK, ears: "round", tail: "puff" },
+  fox: { fur: [0.93, 0.55, 0.25], pale: WHITE, limbs: [0.4, 0.26, 0.2], ears: "pointed", tail: "bushy" },
+  penguin: { fur: [0.27, 0.35, 0.48], pale: WHITE, iris: [0.25, 0.42, 0.65], ears: "none", tail: "none" },
+  frog: { fur: [0.52, 0.78, 0.38], pale: [0.85, 0.93, 0.66], ears: "none", tail: "none" },
 };
 /** 日陰でも顔が暗く沈まないようにする明るさ。 */
 const SOFT = 0.3;
-const IDS = Object.keys(ANIMALS);
+const IDS = Object.keys(LOOKS);
 
 /** 動物を送らない前の版や、知らない動物の人には、服の色から決めたものを見せる。 */
 export const animalOf = (animal: string | undefined, hue: number): string =>
-  animal !== undefined && Object.hasOwn(ANIMALS, animal) ? animal : IDS[hue % IDS.length]!;
+  animal !== undefined && Object.hasOwn(LOOKS, animal) ? animal : IDS[hue % IDS.length]!;
 
 export interface Motion {
   cloth: Vec;
@@ -55,7 +55,7 @@ export interface Motion {
 
 /** 足元が原点の body に、動物を 1 匹置く。 */
 export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swing, raise, loud, time, fine }: Motion): void {
-  const { fur, pale, limbs = fur, iris = BROWN, ears, tail } = ANIMALS[id]!;
+  const { fur, pale, limbs = fur, iris = BROWN, ears, tail } = LOOKS[id as keyof typeof LOOKS];
   const add = (shape: Shape, at: Vec, size: Vec, paint: Vec, parent = body, pitch = 0, roll = 0, glow = SOFT) =>
     parts.add(shape, multiply(parent, place(at, size, 0, pitch, roll)), paint, glow);
   const joint = (at: Vec, yaw: number, pitch: number, roll = 0) => multiply(body, place(at, [1, 1, 1], yaw, pitch, roll));

@@ -2,9 +2,9 @@
 // 全員には粗い位置（毎秒 1 回）、近くの人には細かい位置（毎秒 10 回）と声を送る。誰が近いかは、自分で決める。
 
 import { enterRoom, explain, iconOf, showName } from "../common/enter.ts";
+import { myAvatar, onAvatar } from "../common/avatar.ts";
 import { LANDS, onLand } from "../common/land.ts";
 import type { Member } from "../../src/client/index.ts";
-import { ANIMALS, animalOf } from "./animal.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
 import { Painter, Parts } from "./draw.ts";
@@ -34,8 +34,6 @@ const get = <T extends HTMLElement>(selector: string) => document.querySelector<
 const view = get("#view");
 const scene = get<HTMLCanvasElement>("#scene");
 const talk = get<HTMLButtonElement>("#talk");
-const hue = get<HTMLInputElement>("#hue");
-const animal = get<HTMLSelectElement>("#animal");
 const log = get("#log");
 
 const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
@@ -74,10 +72,10 @@ function addPerson(member: Member | undefined, pose: Pose): Person {
 const start = Math.random() * Math.PI * 2;
 const me = addPerson(undefined, {
   x: Math.sin(start) * 7, y: 0, z: Math.cos(start) * 7, yaw: start,
-  hue: Number(localStorage.getItem("hue") ?? Math.floor(Math.random() * 360)), act: "",
-  animal: animalOf(localStorage.getItem("animal") ?? undefined, Math.floor(Math.random() * 360)),
+  act: "", ...myAvatar(),
 });
 const mine = me.avatar;
+onAvatar(() => (mine.pose = { ...mine.pose, ...myAvatar() }));
 
 room.on("value", ({ from, type, data }) => {
   if (type !== POSE) return;
@@ -306,18 +304,6 @@ let waveUntil = 0;
 get("#jump").onclick = jump;
 get("#wave").onclick = () => act("wave");
 get("#dance").onclick = () => act("dance");
-animal.append(...Object.entries(ANIMALS).map(([id, { name }]) => new Option(name, id)));
-animal.value = mine.pose.animal!;
-animal.onchange = () => {
-  mine.pose = { ...mine.pose, animal: animal.value };
-  localStorage.setItem("animal", animal.value);
-  scene.focus(); // すぐに歩けるように。
-};
-hue.value = String(mine.pose.hue);
-hue.oninput = () => {
-  mine.pose = { ...mine.pose, hue: Number(hue.value) };
-  localStorage.setItem("hue", hue.value);
-};
 
 /** 触れている指かマウスの、始めの場所と今の場所。 */
 const pointers = new Map<number, { walks: boolean; x0: number; y0: number; x: number; y: number }>();
