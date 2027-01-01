@@ -14,7 +14,7 @@ export interface Mark {
 const AROUND = 28;
 /** 町の全体の半径。砂浜まで入れる。 */
 const WHOLE = RADIUS + 8;
-const PLACES = [["噴水", 0, 5.5], ["舞台", 0, -29]] as const;
+const PLACES = [["噴水", 0, 5.5], ["舞台", 0, -29], ["時計", 8.5, -10.5]] as const;
 
 /** 真上から見た町。低いものから順に塗る。 */
 const ground = document.createElement("canvas");

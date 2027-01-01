@@ -86,6 +86,54 @@ for (let i = 0; i < 8; i++) {
   solids.push({ x: bx, z: bz, size: 0.7, top: 0.44 });
 }
 
+// 街頭時計。四角い頭の 4 面に文字盤がある。針は動くので、drawClock で描く。
+const CLOCK: Vec = [8.5, 4.3, -8.5];
+/** 文字盤の向き。1 面は噴水を向く。 */
+const FACES = [0, 1, 2, 3].map((i) => ((i + 0.5) * Math.PI) / 2);
+const FRAME: Vec = [0.13, 0.36, 0.28];
+const INK: Vec = [0.12, 0.16, 0.15];
+{
+  const [x, y, z] = CLOCK;
+  put("tube", [x, 0.15, z], [1.1, 0.3, 1.1], STONE);
+  put("tube", [x, 0.5, z], [0.55, 0.5, 0.55], FRAME);
+  put("tube", [x, 1.9, z], [0.26, 3.4, 0.26], FRAME);
+  put("box", CLOCK, [1.7, 1.7, 1.7], FRAME, FACES[0]);
+  put("box", [x, y + 0.92, z], [2, 0.16, 2], WHITE, FACES[0]);
+  put("cone", [x, y + 1.3, z], [1.6, 0.6, 1.6], FRAME);
+  put("ball", [x, y + 1.65, z], [0.25, 0.25, 0.25], LAMP, 0, 1);
+  for (const yaw of FACES) {
+    const at: Vec = [x + Math.sin(yaw) * 0.86, y, z + Math.cos(yaw) * 0.86];
+    town.add("tube", place(at, [1.5, 0.06, 1.5], yaw, Math.PI / 2), WHITE, 0.7);
+    for (let i = 0; i < 12; i++) {
+      const long = i % 3 === 0;
+      hand(town, yaw, (i / 12) * Math.PI * 2, long ? 0.5 : 0.58, 0.68, long ? 0.07 : 0.035, 0.9, INK);
+    }
+  }
+  solids.push({ x, z, size: 0.55, top: 0.3 }, { x, z, size: 0.28, top: y + 1.6 });
+}
+
+/** 文字盤の上の細い棒。中心から from〜to の所に、12 時から時計回りに angle だけ傾けて置く。out は柱の中心からの距離。 */
+function hand(parts: Parts, yaw: number, angle: number, from: number, to: number, width: number, out: number, color: Vec): void {
+  const [far, right, up] = [(from + to) / 2, Math.sin(angle), Math.cos(angle)];
+  parts.add("box", place([
+    CLOCK[0] + Math.sin(yaw) * out + Math.cos(yaw) * right * far,
+    CLOCK[1] + up * far,
+    CLOCK[2] + Math.cos(yaw) * out - Math.sin(yaw) * right * far,
+  ], [width, to - from, 0.02], yaw, 0, -angle), color, 0.5);
+}
+
+/** 街頭時計の針。見ている人の端末の時刻を指す。 */
+export function drawClock(parts: Parts, now: Date): void {
+  const seconds = now.getSeconds();
+  const minutes = now.getMinutes() + seconds / 60;
+  const hours = (now.getHours() % 12) + minutes / 60;
+  for (const yaw of FACES) {
+    hand(parts, yaw, (hours / 12) * Math.PI * 2, -0.08, 0.38, 0.085, 0.92, INK);
+    hand(parts, yaw, (minutes / 60) * Math.PI * 2, -0.1, 0.58, 0.055, 0.945, INK);
+    hand(parts, yaw, (seconds / 60) * Math.PI * 2, -0.14, 0.62, 0.02, 0.97, [0.8, 0.25, 0.2]);
+  }
+}
+
 // 家。道を避けて、広場を囲む。
 const WALLS: Vec[] = [[0.96, 0.91, 0.8], [0.93, 0.8, 0.72], [0.82, 0.9, 0.86], [0.88, 0.87, 0.94]];
 const ROOFS: Vec[] = [[0.77, 0.38, 0.3], [0.3, 0.52, 0.47], [0.43, 0.4, 0.56]];

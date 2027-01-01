@@ -9,7 +9,7 @@ import type { Pose } from "./avatar.ts";
 import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
 import { drawMap } from "./map.ts";
-import { floorAt, isInside, pushOut, town } from "./town.ts";
+import { drawClock, floorAt, isInside, pushOut, town } from "./town.ts";
 
 const POSE = "org.example.world.pose";
 /** setNear で選べる人数。 */
@@ -385,6 +385,7 @@ function draw(time: number): void {
   for (const { avatar } of [me, ...people.values()]) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
+  drawClock(parts, new Date());
   painter!.draw({ eye, target }, parts);
 
   for (const person of [me, ...people.values()]) {
