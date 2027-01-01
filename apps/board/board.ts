@@ -142,17 +142,24 @@ room.on("member-leave", ({ nodeId }) => {
 
 // 過去の線は Vein が届けるが、多いと古いものから消える。今の紙を、ID が最も小さい 1 人が渡す。
 room.on("member-join", async ({ nodeId: to, types }) => {
-  const others = room.members.filter((m) => m.nodeId !== to && m.types.includes(SHEET));
-  if (!types.includes(SHEET) || others.some((m) => m.nodeId < room.nodeId)) return;
+  if (!types.includes(SHEET)) return;
+  if (room.members.some((m) => m.nodeId !== to && m.nodeId < room.nodeId && m.types.includes(SHEET))) return;
+  // 送信中に紙が変わっても、参加時点の線を最後まで渡す。白紙でも 1 通送る。
   const now = page;
-  const rest = [...strokes.values()];
+  const snapshot = [...strokes.values()];
+  let start = 0;
   try {
     do {
-      const part: Stroke[] = [];
-      // 1 通は 16 KB まで。
-      for (let size = 0; rest.length > 0 && size < 10_000; size += JSON.stringify(part.at(-1)).length) part.push(rest.shift()!);
-      await room.send(SHEET, { page: now, strokes: part }, { to });
-    } while (rest.length > 0);
+      let end = start;
+      let size = 0;
+      // 1 通の上限 16 KB に対し、最後の線と封筒の分を残す。
+      while (end < snapshot.length && size < 10_000) {
+        size += JSON.stringify(snapshot[end]).length;
+        end++;
+      }
+      await room.send(SHEET, { page: now, strokes: snapshot.slice(start, end) }, { to });
+      start = end;
+    } while (start < snapshot.length);
   } catch {
     // 渡し終える前に去った。
   }

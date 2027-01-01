@@ -57,13 +57,13 @@ picker.onchange = async () => {
     progress.textContent = "この種類は送れません。画像・テキスト・音声・動画・アーカイブだけです";
     return;
   }
-  const received = new Map<string, number>();
+  const received = new Set<string>();
   try {
     const id = await room.sendFile(file, {
       onProgress: ({ nodeId, ratio }) => {
-        received.set(nodeId, ratio);
-        const done = [...received.values()].filter((r) => r === 1).length;
-        progress.textContent = ratio < 1 ? `送信中 ${percent(ratio)}` : `${done} 人に届きました`;
+        if (ratio === 1) received.add(nodeId);
+        else received.delete(nodeId);
+        progress.textContent = ratio < 1 ? `送信中 ${percent(ratio)}` : `${received.size} 人に届きました`;
       },
     });
     progress.textContent = "求められたら渡します。このページは開いておいてください";
