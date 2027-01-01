@@ -14,9 +14,9 @@
     "test:browser": "node --disable-warning=ExperimentalWarning --experimental-strip-types test/browser/run.ts",
     "test:ios": "node --disable-warning=ExperimentalWarning --experimental-strip-types test/browser/ios.ts",
     "supernode": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/supernode/main.ts",
-    "serve": "node --disable-warning=ExperimentalWarning --experimental-strip-types samples/serve.ts",
-    "samples": "node --disable-warning=ExperimentalWarning --experimental-strip-types samples/server.ts",
-    "build:samples": "node --disable-warning=ExperimentalWarning --experimental-strip-types samples/build.ts",
+    "serve": "node --disable-warning=ExperimentalWarning --experimental-strip-types apps/serve.ts",
+    "apps": "node --disable-warning=ExperimentalWarning --experimental-strip-types apps/server.ts",
+    "build:apps": "node --disable-warning=ExperimentalWarning --experimental-strip-types apps/build.ts",
     "try:room": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/room/server.ts",
     "try:relay": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/relay/server.ts",
     "try:voice": "node --disable-warning=ExperimentalWarning --experimental-strip-types experiments/voice/run.ts"

@@ -52,7 +52,7 @@ Web サーバーを使わず、チャットの画面とスーパーノードを 
 ```ini
 [Service]
 WorkingDirectory=%h/vein/app
-ExecStart=%h/vein/node/bin/node --disable-warning=ExperimentalWarning --experimental-strip-types samples/serve.ts
+ExecStart=%h/vein/node/bin/node --disable-warning=ExperimentalWarning --experimental-strip-types apps/serve.ts
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes
@@ -271,12 +271,12 @@ WantedBy=multi-user.target
 
 `DynamicUser` を使うときは、証明書を読めるように権限を付けてください。
 
-## 4. サンプルを公開する
+## 4. 付属アプリを公開する
 
-サンプルを、公開したスーパーノード用に書き出します。`--supernode` には、起動したときに表示される URL を、番号も含めてそのまま渡します。
+付属アプリを、公開したスーパーノード用に書き出します。`--supernode` には、起動したときに表示される URL を、番号も含めてそのまま渡します。
 
 ```bash
-npm run build:samples -- --supernode wss://vein.example.org/
+npm run build:apps -- --supernode wss://vein.example.org/
 ```
 
 `dist/` の中身を HTTPS の静的なサーバーに置き、トップページを開きます。`/voice` で `voice.html` を返すよう、拡張子を省ける設定が要ります。nginx なら `try_files $uri $uri.html $uri/index.html =404;` です（**推定**）。スーパーノードとは別の場所に置いてください。スーパーノードが乗っ取られても、鍵を盗むページを配られないようにするためです。

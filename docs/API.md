@@ -12,7 +12,7 @@ Node.js 22.14 以降が必要です。リポジトリの最上位で、最初に
 npm install
 ```
 
-`samples/hello/index.html` を作り、次の内容を書きます。
+`apps/hello/index.html` を作り、次の内容を書きます。
 
 ```html
 <!doctype html>
@@ -57,12 +57,12 @@ document.querySelector("form").onsubmit = async (event) => {
 次のコマンドで、スーパーノードとページの配信が始まります。
 
 ```bash
-npm run samples
+npm run apps
 ```
 
-http://127.0.0.1:4848/samples/hello/ を開き、出てきたリンクを別の窓で開くと、2 つの窓の間で文字を送れます。
+http://127.0.0.1:4848/apps/hello/ を開き、出てきたリンクを別の窓で開くと、2 つの窓の間で文字を送れます。
 
-名前の入力、参加者の一覧、画像、再接続の表示まで備えた例は [samples/chat/](../samples/chat/) にあります。
+名前の入力、参加者の一覧、画像、再接続の表示まで備えた例は [apps/chat/](../apps/chat/) にあります。
 
 ### 知っておくこと
 
@@ -161,8 +161,8 @@ room.on("audio", ({ from, stream }) => {
 room.on("speakers", (members) => console.log("話せる状態の人:", members.map((m) => m.name).join()));
 ```
 
-- 声は、人ごとに別の `stream` で届きます。混ざっていないので、音量や方向を人ごとに変えられます。例は [samples/voice/](../samples/voice/) にあります。
-- 近くの人にだけ話すには、`setNear` で相手を選び、`room.mic.request({ scope: "near" })` を呼びます。順番を待たず、離れた所で何組でも同時に話せます。11 人以上のルームでは、**互いに選んでいる人** の間でだけ聞こえます。話している間も、`setNear` で相手を替えられます。例は [samples/world/](../samples/world/) にあります。
+- 声は、人ごとに別の `stream` で届きます。混ざっていないので、音量や方向を人ごとに変えられます。例は [apps/voice/](../apps/voice/) にあります。
+- 近くの人にだけ話すには、`setNear` で相手を選び、`room.mic.request({ scope: "near" })` を呼びます。順番を待たず、離れた所で何組でも同時に話せます。11 人以上のルームでは、**互いに選んでいる人** の間でだけ聞こえます。話している間も、`setNear` で相手を替えられます。例は [apps/world/](../apps/world/) にあります。
 - `speakers` は、マイクを入れている人の一覧です。今まさに声を出しているかは、`stream` の大きさを調べます。
 - マイクを切った人の声は、`stream` を持ち続けていても鳴りません。
 - 11 人以上のルームでは、同時に話せるのは 4 人までです。いっぱいのときに `request()` を呼ぶと、順番が来て話し始めるまで待ちます。待つのをやめるには `release()` を呼びます。待っている人がいると、5 分を超えて話している人のマイクが自動で切れます。
@@ -212,7 +212,7 @@ console.log("相手が受け取った");
 
 ### 途中から入った人に、今の状態を渡す
 
-1000 通を超えることのある絵や、`publish` で送った値などは、過去の分だけでは今の状態になりません。そのときは、先にいた人が送ります。実際の例は [samples/board/](../samples/board/) にあります。全員が送らないよう、`nodeId` が最も小さい人だけが送ります。
+1000 通を超えることのある絵や、`publish` で送った値などは、過去の分だけでは今の状態になりません。そのときは、先にいた人が送ります。実際の例は [apps/board/](../apps/board/) にあります。全員が送らないよう、`nodeId` が最も小さい人だけが送ります。
 
 ```ts
 const state = { text: "今の状態" };
@@ -237,7 +237,7 @@ const room = await joinRoom(invite, { profile, person });
 const isMyDevice = (member) => member.person !== undefined && member.person === room.person;
 ```
 
-- 別の端末で同じ人になるには、同じ鍵が要ります。鍵を安全に渡す例は [samples/device/](../samples/device/) にあります。
+- 別の端末で同じ人になるには、同じ鍵が要ります。鍵を安全に渡す例は [apps/device/](../apps/device/) にあります。
 - 鍵を知られると、なりすまされます。URL やルームの発言に入れないでください。
 - `person` の値はルームごとに違います。別のルームにいる人と同じ人かどうかは分かりません。
 - 同じルームに入り直すと、前と同じ人だと、ほかの参加者に分かります。

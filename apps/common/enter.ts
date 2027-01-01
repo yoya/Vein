@@ -1,4 +1,4 @@
-// サンプルの共通部品。名前を聞いてルームに入り、参加者と接続の様子を見せる。
+// 付属アプリの共通部品。名前を聞いてルームに入り、参加者と接続の様子を見せる。
 // ページには <header> を 1 つ置き、common.css を読み込む。
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";

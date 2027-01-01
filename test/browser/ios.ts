@@ -140,7 +140,7 @@ async function away(during: () => Promise<void>): Promise<number> {
 }
 
 async function test(supernode: Supernode): Promise<void> {
-  /** 2 台で同じサンプルを開き、同じルームに入る。"" はチャット。 */
+  /** 2 台で同じアプリを開き、同じルームに入る。"" はチャット。 */
   const enter = async (sample: string, summary = "自分と 1 人") => {
     const query = `/${sample}?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);

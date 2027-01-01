@@ -13,7 +13,7 @@ import { toBase64Url } from "../../src/protocol/bytes.ts";
 import { createRoomKey } from "../../src/protocol/room.ts";
 import { readConfig } from "../../src/supernode/config.ts";
 import { listenLocal, listenPublic } from "../../src/supernode/listen.ts";
-import { PAGE_HEADERS } from "../../samples/bundle.ts";
+import { PAGE_HEADERS } from "../../apps/bundle.ts";
 import { listenEvil } from "./evil.ts";
 import { servePages } from "./serve.ts";
 
@@ -65,7 +65,7 @@ const main = await listenLocal({ port: 0, turnPort: 0, extraServers: evil.urls }
 evil.forwardTo(main.url);
 closers.push(() => evil.close(), () => main.close());
 
-// 公開用の起動と、書き出したサンプル。自分で作った証明書を認めるよう頼める Chrome だけで試す。
+// 公開用の起動と、書き出したアプリ。自分で作った証明書を認めるよう頼める Chrome だけで試す。
 const files = { cert: join(work, "cert.pem"), key: join(work, "key.pem") };
 const publicUrl = `wss://127.0.0.1:${publicPort}/`;
 const built = join(work, "built");
@@ -77,9 +77,9 @@ if (canPublish) {
   const supernode = await listenPublic({ ...config, publicIp: "127.0.0.1", turnPort: 0 });
   closers.push(() => supernode.close());
   const flags = ["--disable-warning=ExperimentalWarning", "--experimental-strip-types"];
-  const build = new URL("../../samples/build.ts", import.meta.url).pathname;
+  const build = new URL("../../apps/build.ts", import.meta.url).pathname;
   const { status, stderr } = spawnSync(process.execPath, [...flags, build, "--supernode", publicUrl, "--out", built], { encoding: "utf8" });
-  if (status !== 0) throw new Error(`サンプルを書き出せない: ${stderr}`);
+  if (status !== 0) throw new Error(`アプリを書き出せない: ${stderr}`);
 }
 
 // 切断と再起動の試験は、ほかの試験を巻き込まないよう、ブラウザごとに別のスーパーノードで行う。

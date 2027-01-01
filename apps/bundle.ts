@@ -1,4 +1,4 @@
-// サンプルを、ブラウザがそのまま読めるファイルの組にする。型を取り除き、読み込む名前を .js に変えるだけ。
+// 付属アプリを、ブラウザがそのまま読めるファイルの組にする。型を取り除き、読み込む名前を .js に変えるだけ。
 
 import { readFile, readdir } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice", "samples/board", "samples/world", "samples/device"];
+const FOLDERS = ["src/client", "src/protocol", "apps/common", "apps/chat", "apps/voice", "apps/board", "apps/world", "apps/device"];
 const LOCAL = '"ws://127.0.0.1:4848/"';
 
-/** 画面の URL と、samples/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
+/** 画面の URL と、apps/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
 export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/world": "world", "/device": "device" };
 
 /** 前の URL（/chat や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
@@ -27,8 +27,8 @@ export const PAGE_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
-/** 戻り値は、voice.html や samples/chat/chat.js のようなパスと中身の組。チャットは index.html。supernode は、ルームを作るときの接続先。 */
-export async function bundleSamples(supernode: string): Promise<Map<string, string>> {
+/** 戻り値は、voice.html や apps/chat/chat.js のようなパスと中身の組。チャットは index.html。supernode は、ルームを作るときの接続先。 */
+export async function bundleApps(supernode: string): Promise<Map<string, string>> {
   const files = new Map<string, string>();
   for (const folder of FOLDERS) {
     for (const file of await readdir(join(ROOT, folder))) {
@@ -39,7 +39,7 @@ export async function bundleSamples(supernode: string): Promise<Map<string, stri
         text = text.replace(/((?:from |import |new URL\()"\.[^"]*|src="[^"]*)\.ts"/g, '$1.js"');
         text = text.replace(LOCAL, () => JSON.stringify(supernode));
       }
-      const page = file === "index.html" && folder.replace("samples/", "").replace("chat", "index");
+      const page = file === "index.html" && folder.replace("apps/", "").replace("chat", "index");
       files.set(page ? `${page}.html` : `${folder}/${file.replace(/\.ts$/, ".js")}`, text);
     }
   }

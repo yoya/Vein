@@ -1,7 +1,7 @@
 // ルームの一覧。参加中のルーム、以前入ったルーム、参加していない公開ルームを並べ、選んだものを見せる。
 // 招待なしで開いたときは、先にこの一覧だけを画面全体に出す。
 // 広い画面では左の欄に出し続け、狭い画面では上のボタンから開くメニューにする。
-// 2 つ目からのルームは、同じページを <iframe> で重ねて開く。だから各サンプルは、1 つのルームだけを考えればよい。
+// 2 つ目からのルームは、同じページを <iframe> で重ねて開く。だから各アプリは、1 つのルームだけを考えればよい。
 
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";

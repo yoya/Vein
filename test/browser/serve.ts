@@ -1,11 +1,11 @@
-// 試験、実験、サンプルのページを配る。src/ の TypeScript は、型を取り除いてブラウザに渡す。
+// 試験、実験、アプリのページを配る。src/ の TypeScript は、型を取り除いてブラウザに渡す。
 
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { extname } from "node:path";
-import { PAGES, movedTo } from "../../samples/bundle.ts";
+import { PAGES, movedTo } from "../../apps/bundle.ts";
 
 const ROOT = new URL("../../", import.meta.url);
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css" };
@@ -20,18 +20,18 @@ export function pageListener(pages: Record<string, URL>, handler?: Handler): Req
   return async (request, response) => {
     try {
       const { pathname } = new URL(request.url ?? "/", "http://localhost");
-      const page = !pages[pathname] && Object.hasOwn(PAGES, pathname) && `/samples/${PAGES[pathname]}/`;
-      const path = (page || pathname).replace(/^(\/samples\/[a-z]+\/)$/, "$1index.html");
+      const page = !pages[pathname] && Object.hasOwn(PAGES, pathname) && `/apps/${PAGES[pathname]}/`;
+      const path = (page || pathname).replace(/^(\/apps\/[a-z]+\/)$/, "$1index.html");
       const moved = movedTo(request.url ?? "/");
       if (moved) {
         response.writeHead(302, { location: moved }).end();
-      } else if (request.method === "GET" && /^\/(src\/(client|protocol)|samples\/[a-z]+)\/[a-z-]+\.ts$/.test(path)) {
+      } else if (request.method === "GET" && /^\/(src\/(client|protocol)|apps\/[a-z]+)\/[a-z-]+\.ts$/.test(path)) {
         const source = await readFile(new URL(`.${path}`, ROOT), "utf8");
         response.setHeader("content-type", "text/javascript; charset=utf-8");
         let known = stripped.get(path);
         if (known?.source !== source) stripped.set(path, (known = { source, code: stripTypeScriptTypes(source) }));
         response.end(known.code);
-      } else if (request.method === "GET" && (pages[path] || /^\/samples\/[a-z]+\/[a-z-]+\.(html|css)$/.test(path))) {
+      } else if (request.method === "GET" && (pages[path] || /^\/apps\/[a-z]+\/[a-z-]+\.(html|css)$/.test(path))) {
         const file = pages[path] ?? new URL(`.${path}`, ROOT);
         const body = await readFile(file);
         const type = TYPES[extname(file.pathname)] ?? "text/plain";

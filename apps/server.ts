@@ -1,7 +1,7 @@
-// サンプルを手元で試す。画面とスーパーノードを、1 つのポートでまとめて動かす。
+// 付属アプリを手元で動かす。画面とスーパーノードを、1 つのポートにまとめる。
 //
-//   npm run samples
-//   npm run samples -- --port 4849 --turn-port 3479   2 つ目を同時に動かす
+//   npm run apps
+//   npm run apps -- --port 4849 --turn-port 3479   2 つ目を同時に動かす
 
 import { parseArgs } from "node:util";
 import { listenLocal } from "../src/supernode/listen.ts";

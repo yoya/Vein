@@ -1,17 +1,17 @@
-// サンプルの画面とスーパーノードを、1 つのポートでまとめて公開する。Web サーバーは要らない。
+// 付属アプリの画面とスーパーノードを、1 つのポートでまとめて公開する。Web サーバーは要らない。
 // 設定は、スーパーノードの公開用と同じ（docs/OPERATION.md）。
 //
 //   npm run serve [-- --config vein.json]
 
 import { parseArgs } from "node:util";
 import { startPublic } from "../src/supernode/main-public.ts";
-import { PAGES, PAGE_HEADERS, bundleSamples, movedTo } from "./bundle.ts";
+import { PAGES, PAGE_HEADERS, bundleApps, movedTo } from "./bundle.ts";
 
 const TYPES: Record<string, string> = { js: "text/javascript", css: "text/css", html: "text/html" };
 
 const { values } = parseArgs({ options: { config: { type: "string", default: "vein.json" } } });
 const config = await startPublic(values.config, async ({ url }) => {
-  const files = await bundleSamples(url);
+  const files = await bundleApps(url);
   return (request, response) => {
     const moved = movedTo(request.url!);
     const url = request.url!.split("?")[0]!;

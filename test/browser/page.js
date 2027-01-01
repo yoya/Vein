@@ -270,7 +270,7 @@ function hearAll(room) {
 }
 
 const tests = {
-  async "サンプルのホワイトボード：線・途中の線・消去・引き継ぎが全員で同じになり、チャットとも同じルームで動く"() {
+  async "アプリのホワイトボード：線・途中の線・消去・引き継ぎが全員で同じになり、チャットとも同じルームで動く"() {
     const page = (name, folder = "board", hash = "") =>
       openFrame(`/${folder}?supernode=${encodeURIComponent(config.main)}&name=${name}${hash}`);
     const start = async (frame) => {
@@ -646,7 +646,7 @@ const tests = {
     return path(room);
   },
 
-  async "サンプルの音声共有：人数の多いルームでは、順番を待って話せる"() {
+  async "アプリの音声共有：人数の多いルームでは、順番を待って話せる"() {
     const { rooms, invite } = await openRooms(["A", "B", "C", "D"], TYPES, { supernode: config.crowded });
     const page = await openFrame(`/voice?name=Eve${invite.slice(invite.indexOf("#"))}`);
     await until("名前の欄が出る", () => page.find("dialog[open]"));
@@ -668,7 +668,7 @@ const tests = {
     for (const room of rooms) room.leave();
   },
 
-  async "公開用：書き出したサンプルの声が、ピアリレーでも届く"() {
+  async "公開用：書き出したアプリの声が、ピアリレーでも届く"() {
     if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
     const { rooms, invite } = await openRooms([..."ABCDEFGHIJ"], TYPES, { supernode: config.publicUrl });
     rooms.forEach(hearAll);
@@ -683,7 +683,7 @@ const tests = {
     for (const room of rooms) room.leave();
   },
 
-  async "サンプルの音声共有：話す、話者が分かる、音量を変える、止める"() {
+  async "アプリの音声共有：話す、話者が分かる、音量を変える、止める"() {
     const page = (name) => openFrame(`/voice?supernode=${encodeURIComponent(config.main)}&name=${name}`);
     const a = await page("Alice");
     await until("名前の欄が出る", () => a.find("dialog[open]"));
@@ -714,7 +714,7 @@ const tests = {
     for (const c of [a, b]) c.frame.remove();
   },
 
-  async "サンプルの 3D：歩くと相手に伝わり、近づくと声が聞こえ、文字が吹き出しに出る"() {
+  async "アプリの 3D：歩くと相手に伝わり、近づくと声が聞こえ、文字が吹き出しに出る"() {
     const TYPE = "org.example.world.pose";
     const pose = (x, z) => ({ x, y: 0, z, yaw: 0, hue: 10, act: "" });
     const types = { [TYPE]: { version: 1, check: (p) => typeof p?.x === "number" } };
@@ -786,7 +786,7 @@ const tests = {
     b.leave();
   },
 
-  async "サンプルのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {
+  async "アプリのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {
     const a = await openChat("Alice");
     await enter(a);
     let copied;
@@ -931,7 +931,7 @@ const tests = {
     for (const room of [c, d]) room.leave();
   },
 
-  async "サンプルの左の欄：公開ルームを作り、一覧から選んで入り、切り替え、出る。別のスーパーノードの分は、参加者から伝わる"() {
+  async "アプリの左の欄：公開ルームを作り、一覧から選んで入り、切り替え、出る。別のスーパーノードの分は、参加者から伝わる"() {
     const name = `公園 ${crypto.randomUUID().slice(0, 8)}`;
     // 参加中と公開ルーム。間にある「以前入ったルーム」は除く。
     const lists = (c) => [...c.page.document.querySelectorAll("#rooms ul")].filter((_, i) => i !== 1);
@@ -1060,7 +1060,7 @@ const tests = {
     for (const chat of [a, b, c]) chat.frame.remove();
   },
 
-  async "本人の鍵：同じ鍵の端末は同じ人に見え、名乗るだけでは同じ人にならない。サンプルでは 1 人にまとまる"() {
+  async "本人の鍵：同じ鍵の端末は同じ人に見え、名乗るだけでは同じ人にならない。アプリでは 1 人にまとまる"() {
     const person = createPersonKey();
     const { rooms: [plain], invite } = await openRooms(["Plain"]);
     const join = (name, more) => joinRoom(invite, { profile: { name, app: "org.example.test" }, types: TYPES, ...more });
@@ -1080,7 +1080,7 @@ const tests = {
     chat.frame.remove();
   },
 
-  async "サンプルの端末の登録：数字を確かめてから鍵を渡し、3 台目がいれば中止する"() {
+  async "アプリの端末の登録：数字を確かめてから鍵を渡し、3 台目がいれば中止する"() {
     const page = `/device?supernode=${encodeURIComponent(config.main)}`;
     const press = (d, label) => [...d.page.document.querySelectorAll("button")].find((b) => b.textContent.includes(label)).click();
     const begin = async () => {
@@ -1122,7 +1122,7 @@ const tests = {
     again.first.frame.remove();
   },
 
-  async "サンプルの URL：/ で名前を一度だけ聞き、そのままチャットに入る。前の URL の招待でも入れる"() {
+  async "アプリの URL：/ で名前を一度だけ聞き、そのままチャットに入る。前の URL の招待でも入れる"() {
     localStorage.removeItem(`name@${new URL(config.main).host}`);
     sessionStorage.clear();
     const query = `?supernode=${encodeURIComponent(config.main)}`;
@@ -1145,7 +1145,7 @@ const tests = {
     first.frame.remove();
   },
 
-  async "サンプルのアイコン：選ぶと名前の左に出て、変える・外す・入り直すが伝わり、どの画面でも見える"() {
+  async "アプリのアイコン：選ぶと名前の左に出て、変える・外す・入り直すが伝わり、どの画面でも見える"() {
     const a = await openChat("Ann");
     await enter(a);
     const { hash } = a.page.location;
@@ -1218,7 +1218,7 @@ const tests = {
     for (const c of [a, b]) c.frame.remove();
   },
 
-  async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
+  async "アプリのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
     const known = await openChat("Alice");
     await enter(known);
     // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
@@ -1264,7 +1264,7 @@ const tests = {
     back.frame.remove();
   },
 
-  async "サンプルのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
+  async "アプリのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
     const { rooms: [sender], invite } = await openRooms(["送る人"]);
     const hash = invite.slice(invite.indexOf("#"));
     const a = await openChat("Ann", hash, "/?");
@@ -1337,7 +1337,7 @@ const tests = {
     for (const c of [a, b]) c.frame.remove();
   },
 
-  async "公開用：TLS で起動したスーパーノードと、書き出したサンプルで、文字が届く"() {
+  async "公開用：TLS で起動したスーパーノードと、書き出したアプリで、文字が届く"() {
     if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
     const a = await openChat("Alice", "", "/built/?");
     check(a.text("dialog p").includes(new URL(config.publicUrl).host), "接続先が違う");
@@ -1838,13 +1838,13 @@ const HEAVY = /ピアリレー|人数の多い|10 人が同時/;
 const mine = (heavy) => Object.entries(tests)
   .filter(([name]) => HEAVY.test(name) === heavy)
   .filter(([name], i) => i % config.shards === config.shard && name.includes(config.only));
-/** サンプルは、名前などの保存先をページの中で共有する。書き換え合わないよう、1 つずつ動かす。 */
-let lastSample = Promise.resolve();
+/** アプリは、名前などの保存先をページの中で共有する。書き換え合わないよう、1 つずつ動かす。 */
+let lastApp = Promise.resolve();
 const runAll = (list) => Promise.all(list.map(async ([name, run]) => {
-  if (name.includes("サンプル")) {
-    const before = lastSample;
+  if (name.includes("アプリ")) {
+    const before = lastApp;
     const { promise, resolve } = Promise.withResolvers();
-    lastSample = promise;
+    lastApp = promise;
     await before;
     return runOne(name, run).finally(resolve);
   }

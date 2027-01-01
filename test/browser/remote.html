@@ -9,7 +9,7 @@
 </style>
 <iframe></iframe>
 <script type="module">
-// ios.ts からの指示を受けて、枠の中のサンプルを操作する。
+// ios.ts からの指示を受けて、枠の中のアプリを操作する。
 /** 読み直されると、page が変わる。 */
 const who = `${location.search}&page=${crypto.randomUUID()}&how=${performance.getEntriesByType("navigation")[0].type}`;
 const frame = document.querySelector("iframe");
@@ -51,7 +51,7 @@ const tools = {
     for (const point of points) send("move", point);
     send("up", points.at(-1));
   },
-  /** サンプルとは別に、このページの中で、同じルームに count 人を入れる。 */
+  /** アプリとは別に、このページの中で、同じルームに count 人を入れる。 */
   crowd: [],
   async gather(hash, count) {
     for (const { room } of tools.crowd.splice(0)) room.leave();
