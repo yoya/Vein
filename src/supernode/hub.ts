@@ -220,7 +220,7 @@ export class Hub {
       return session;
     }
     const perIp = this.#perIp(session);
-    const sameIp = [...this.#sessions].filter((s) => s.limitKey === session.limitKey).length;
+    const sameIp = perIp ? this.#sessionCountFor(session.limitKey, false) : 0;
     if (perIp && sameIp >= perIp.connections) {
       session.fail("rate-limited", `connections=${sameIp}/${perIp.connections}`);
       return session;
@@ -363,7 +363,7 @@ export class Hub {
       if ((this.#bans.get(`${roomId}/${ip}`) ?? 0) > this.#now()) return session.fail("banned");
       if (message.public && perIp) {
         const { connections } = publicRooms!.perIp;
-        const mine = this.#publicSessions(ip);
+        const mine = this.#sessionCountFor(ip, true);
         if (mine >= connections) return session.fail("rate-limited", `public-connections=${mine}/${connections}`);
       }
       const roomMembers = message.public ? publicRooms!.roomMembers : this.#limits.roomMembers;
@@ -467,12 +467,19 @@ export class Hub {
   }
 
   #canList(ip: string): boolean {
-    const mine = [...this.#rooms.values()].filter((r) => r.listed?.ip === ip).length;
+    let mine = 0;
+    for (const room of this.#rooms.values()) if (room.listed?.ip === ip) mine++;
     return mine < this.#limits.publicRooms!.perIp.listed;
   }
 
-  #publicSessions(ip: string): number {
-    return [...this.#sessions].filter((s) => s.limitKey === ip && s.room && !s.room.admissionHash).length;
+  #sessionCountFor(ip: string, publicOnly: boolean): number {
+    let count = 0;
+    for (const session of this.#sessions) {
+      if (session.limitKey !== ip) continue;
+      if (publicOnly && (!session.room || session.room.admissionHash)) continue;
+      count++;
+    }
+    return count;
   }
 
   #nodeCount(): number {

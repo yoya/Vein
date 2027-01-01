@@ -479,7 +479,13 @@ export class Mesh {
   #heal(): void {
     const { all, peers } = this.#topology;
     if (all || this.#state !== "joined" || Date.now() - this.#topologyAt < SWITCH_LIMIT) return;
-    if ([...this.#remotes.values()].filter((r) => r.link?.open).length >= Math.min(2, peers.length)) return;
+    const target = Math.min(2, peers.length);
+    if (target === 0) return;
+    let open = 0;
+    for (const { link } of this.#remotes.values()) {
+      if (link?.open) open++;
+      if (open >= target) return;
+    }
     const others = [...this.#remotes].filter(([, r]) => r.listed && !r.dropped && !r.link).map(([id]) => id);
     if (others.length > 0) this.need(others[Math.floor(Math.random() * others.length)]!);
   }
@@ -487,8 +493,11 @@ export class Mesh {
   /** 割り当てにない相手から、繋ぎたいと言われた。多すぎれば断る。 */
   #accept(nodeId: string, remote: Remote, extra = false): boolean {
     if (this.#wants(nodeId, remote)) return true;
-    const spare = [...this.#remotes].filter(([id, r]) => r.link && !this.#isAssigned(id)).length;
-    if (spare >= MAX_SPARE) return false;
+    let spare = 0;
+    for (const [id, { link }] of this.#remotes) {
+      if (link && !this.#isAssigned(id)) spare++;
+      if (spare >= MAX_SPARE) return false;
+    }
     remote.neededUntil = Date.now() + (extra ? SPARE_TIME : ASSIGN_WAIT);
     remote.extra = extra;
     return true;

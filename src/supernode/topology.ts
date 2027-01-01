@@ -22,6 +22,7 @@ export class Topology {
   readonly #members = new Map<string, boolean>();
   #all = true;
   #ring: string[] = [];
+  #core = new Set<string>(); // 輪の順序を問わず、転送役かどうかを調べる。
   #links = new Map<string, Set<string>>();
 
   constructor(directMembers: number, random: () => number = Math.random) {
@@ -32,7 +33,8 @@ export class Topology {
   /** 加えても、全員に受け取り元を 2 つ用意できるか。 */
   canAdd(canForward: boolean): boolean {
     if (this.#members.size < this.#directMembers) return true;
-    const forwarders = [...this.#members.values(), canForward].filter(Boolean).length;
+    let forwarders = canForward ? 1 : 0;
+    for (const willing of this.#members.values()) if (willing) forwarders++;
     const leaves = this.#members.size + 1 - forwarders;
     return forwarders >= MIN_RING && leaves * LEAF_LINKS <= forwarders * MAX_LEAVES;
   }
@@ -56,19 +58,46 @@ export class Topology {
 
   get(nodeId: string): Assignment {
     if (this.#all) return { all: true, peers: [], forward: false };
-    return { all: false, peers: [...(this.#links.get(nodeId) ?? [])], forward: this.#ring.includes(nodeId) };
+    return { all: false, peers: [...(this.#links.get(nodeId) ?? [])], forward: this.#core.has(nodeId) };
   }
 
   #update(): Set<string> {
-    const before = new Map([...this.#members.keys()].map((id) => [id, JSON.stringify(this.get(id))]));
     const count = this.#members.size;
-    if (count > this.#directMembers) this.#all = false;
-    else if (count <= Math.max(1, this.#directMembers - 2)) this.#all = true;
+    if (this.#all && count <= this.#directMembers) return new Set();
+
+    // 繋ぎ方が切り替わるときだけ全員に知らせる。
     if (this.#all) {
+      this.#all = false;
+      this.#assign();
+      return new Set(this.#members.keys());
+    }
+    if (count <= Math.max(1, this.#directMembers - 2)) {
+      this.#all = true;
       this.#ring = [];
+      this.#core.clear();
       this.#links.clear();
-    } else this.#assign();
-    return new Set([...before].filter(([id, text]) => JSON.stringify(this.get(id)) !== text).map(([id]) => id));
+      return new Set(this.#members.keys());
+    }
+
+    // #assign は新しい接続表を作る。以前の接続先は並び順も含めて比較する。
+    const previous = this.#links;
+    const previousCore = this.#core;
+    this.#assign();
+    const changed = new Set<string>();
+    for (const [id, peers] of this.#links) {
+      const before = previous.get(id);
+      if (previousCore.has(id) !== this.#core.has(id) || peers.size !== (before?.size ?? 0)) {
+        changed.add(id);
+        continue;
+      }
+      const order = peers.values();
+      for (const peer of before ?? []) {
+        if (peer === order.next().value) continue;
+        changed.add(id);
+        break;
+      }
+    }
+    return changed;
   }
 
   /** 今の接続をなるべく残して、割り当て直す。 */
@@ -79,13 +108,16 @@ export class Topology {
     const core = new Set(willing.length >= MIN_RING ? willing : everyone);
     this.#ring = this.#ring.filter((id) => core.has(id));
     for (const id of core) {
-      if (!this.#ring.includes(id)) this.#ring.splice(Math.floor(this.#random() * (this.#ring.length + 1)), 0, id);
+      if (!this.#core.has(id)) this.#ring.splice(Math.floor(this.#random() * (this.#ring.length + 1)), 0, id);
     }
 
     const old = this.#links;
     const links = new Map(everyone.map((id) => [id, new Set<string>()]));
     const size = (id: string) => links.get(id)!.size;
-    const connect = (a: string, b: string) => void (links.get(a)!.add(b), links.get(b)!.add(a));
+    const connect = (a: string, b: string) => {
+      links.get(a)!.add(b);
+      links.get(b)!.add(a);
+    };
     this.#ring.forEach((id, i) => {
       const next = this.#ring[(i + 1) % this.#ring.length]!;
       if (next !== id) connect(id, next);
@@ -96,7 +128,10 @@ export class Topology {
     for (const a of this.#shuffle(core)) {
       const others = this.#shuffle(core).filter((b) => b !== a && !links.get(a)!.has(b) && size(b) < MAX_LINKS);
       others.sort((x, y) => size(x) - size(y));
-      while (size(a) < TARGET && others.length > 0) connect(a, others.shift()!);
+      for (const b of others) {
+        if (size(a) >= TARGET) break;
+        connect(a, b);
+      }
     }
 
     const leaves = new Map([...core].map((id) => [id, 0]));
@@ -116,6 +151,7 @@ export class Topology {
         attach(leaf, free.reduce((a, b) => (leaves.get(b)! < leaves.get(a)! ? b : a)));
       }
     }
+    this.#core = core;
     this.#links = links;
   }
 

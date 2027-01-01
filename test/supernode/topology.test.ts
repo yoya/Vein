@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Topology } from "../../src/supernode/topology.ts";
@@ -39,6 +40,20 @@ test("11 人で切り替わり、8 人で戻る", () => {
   assert.equal(topology.get(ids[2]!).all, false, "9 人ではまだ戻さない");
   assert.equal(topology.remove(ids[2]!).size, 8);
   assert.equal(topology.get(ids[3]!).all, true);
+});
+
+test("転送役や接続先の並びが変わった人だけに割り当てを知らせる", () => {
+  const topology = new Topology(4, random(7));
+  const ids = Array.from({ length: 12 }, (_, i) => `n${i}`);
+  for (const id of ids) topology.set(id, true);
+  for (const willing of [false, true]) {
+    for (const id of ids) {
+      const before = ids.map((member) => topology.get(member));
+      const changed = topology.set(id, willing);
+      const expected = ids.filter((member, i) => !isDeepStrictEqual(before[i], topology.get(member)));
+      assert.deepEqual(changed, new Set(expected));
+    }
+  }
 });
 
 test("出入りを繰り返しても、どの 1 人が抜けても分断されず、割り当ての変わる人は少ない", () => {

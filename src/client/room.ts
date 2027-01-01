@@ -346,7 +346,9 @@ export class Room {
 
   /** 自分以外の参加者。 */
   get members(): Member[] {
-    return [...this.#entries.values()].filter((e) => e.announced).map((e) => e.member);
+    const members: Member[] = [];
+    for (const entry of this.#entries.values()) if (entry.announced) members.push(entry.member);
+    return members;
   }
 
   /** 入ったとき、ほかに誰もいなかったか。ルームを作ったときと、全員が抜けたルームに招待で入ったとき。 */
