@@ -17,6 +17,7 @@ import {
 } from "../protocol/messages.ts";
 import type { Assignment, ClientMessage, Member, TurnAccess } from "../protocol/messages.ts";
 import type { PrivateRoom, PublicRoom } from "../protocol/room.ts";
+import { SharedClock } from "./clock.ts";
 import { PeerLink } from "./peer-link.ts";
 import type { ChannelName } from "./peer-link.ts";
 import { parseSignal } from "./signals.ts";
@@ -125,6 +126,7 @@ export class Mesh {
   readonly nodeId: string;
   /** 入ったとき、ほかに誰もいなかったか。 */
   isFirst = false;
+  readonly clock = new SharedClock(() => this.#post({ type: "clock" }));
   readonly #me: Identity;
   readonly #room: PrivateRoom | PublicRoom;
   /** この public room が、一覧に載っているか。入るまでは、載せたいか。スーパーノードが再起動しても、同じに戻る。 */
@@ -269,7 +271,8 @@ export class Mesh {
     };
     socket.onmessage = ({ data }) => {
       this.#heardAt = Date.now();
-      enqueue(() => this.#receive(data));
+      const at = performance.now(); // 前の処理を待つ時間を、時刻の見積もりに入れない。
+      enqueue(() => this.#receive(data, at));
     };
     socket.onclose = () => enqueue(() => this.#dropped(socket));
     setTimeout(() => {
@@ -292,7 +295,7 @@ export class Mesh {
     this.#rejoinDelay = Math.min(MAX_DELAY, this.#rejoinDelay * 2);
   }
 
-  async #receive(data: unknown): Promise<void> {
+  async #receive(data: unknown, at: number): Promise<void> {
     const message = typeof data === "string" ? parseServerMessage(data) : null;
     if (!message) return; // 新しい版が足した種類かもしれないので、切らずに読み飛ばす。
     switch (message.type) {
@@ -319,7 +322,9 @@ export class Mesh {
         this.listed = message.listed ?? false;
         await this.#welcome(message.members, message.turn, message.topology);
         if (message.owner !== undefined) this.#setOwner(message.owner);
-        return;
+        return this.clock.start(message.now);
+      case "clock":
+        return this.clock.receive(message.now, at);
       case "owner":
         return this.#setOwner(message.nodeId);
       case "topology":
@@ -632,6 +637,7 @@ export class Mesh {
     const socket = this.#socket;
     if (this.#state !== "joined" || !socket) return;
     if (Date.now() - this.#heardAt > SILENCE_LIMIT) return this.#dropped(socket);
+    this.clock.tick();
     if (Date.now() - this.#turnAt > TURN_REFRESH) {
       this.#turnAt = Date.now(); // 返事を待つ間に、何度も頼まない。
       this.#post({ type: "turn-credentials" });

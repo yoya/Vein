@@ -285,6 +285,8 @@ export class Hub {
         room.participants.get(message.to)?.session?.send({ type: "signal", from: nodeId, body, signature });
         return;
       }
+      case "clock":
+        return session.send({ type: "clock", now: this.#now() });
       case "turn-credentials":
         return session.send({ type: "turn-credentials", turn: this.#turnAccess(room, nodeId) });
       case "mic-request":
@@ -410,6 +412,7 @@ export class Hub {
       topology: room.topology.get(nodeId),
       ...(message.public && { listed: (room.listed !== undefined || roomId === standing?.id) && !this.#moderation.hiddenRooms.has(roomId) }),
       ...(room.owner !== undefined && { owner: room.owner }),
+      now: this.#now(),
     });
     for (const id of room.kicked) session.send({ type: "member-leave", nodeId: id });
     if (isNew) {

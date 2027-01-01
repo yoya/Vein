@@ -552,3 +552,17 @@ test("運用者が、動かしたままルームを閉鎖し、一覧から外�
   assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["B"]);
   assert.equal((await enterPublic(env, "A", { ip: "10.0.1.1" })).last().type, "welcome");
 });
+
+test("時刻を尋ねると、スーパーノードの時刻を返す。入る前には答えない", async () => {
+  const env = setup();
+  const room = await openPrivateRoom(createRoomKey());
+  const a = await enter(env, room);
+  const welcome = a.got.find((m) => m.type === "welcome")!;
+  assert.equal(welcome.type === "welcome" && welcome.now, 1_000_000);
+  env.clock.now += 1234;
+  await a.send({ type: "clock" });
+  assert.deepEqual(a.last(), { type: "clock", now: 1_001_234 });
+  const b = env.connect();
+  await b.send({ type: "clock" });
+  assert.equal(reason(b.last()), "bad-request");
+});

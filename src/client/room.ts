@@ -314,6 +314,14 @@ export class Room {
     return this.#person;
   }
 
+  /**
+   * ルームで共通の時刻（1970 年からのミリ秒）。スーパーノードの時計に合わせるので、端末の時計がずれていてもそろう。
+   * 曲や動きを、全員で同時に進めるときに使う。入った直後の 1 秒ほどは、少しずれることがある。
+   */
+  now(): number {
+    return this.#mesh.clock.now();
+  }
+
   /** 誰にでも見える一覧に載っているか。 */
   get listed(): boolean {
     return this.#mesh.listed;

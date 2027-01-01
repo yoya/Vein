@@ -85,11 +85,15 @@ export type ClientMessage =
   /** public room の作成者だけ。自分が抜けたときに、作成者を引き継ぐ人を決める。 */
   | { type: "owner"; nodeId: string }
   /** public room の一覧。参加する前でも聞ける。 */
-  | { type: "list" };
+  | { type: "list" }
+  /** 今の時刻を尋ねる。welcome に now がないスーパーノードは知らないので、送ると切られる。 */
+  | { type: "clock" };
 
 export type ServerMessage =
   | { type: "hello"; version: number; challenge: string }
-  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment; listed?: boolean; owner?: string }
+  | { type: "welcome"; members: Member[]; turn: TurnAccess; topology: Assignment; listed?: boolean; owner?: string; now?: number }
+  /** スーパーノードの時刻（ミリ秒）。 */
+  | { type: "clock"; now: number }
   /** public room の作成者が替わった。 */
   | { type: "owner"; nodeId: string }
   /** open は、public room を使えるか。 */
@@ -152,6 +156,7 @@ export function parseClientMessage(text: string): ClientMessage | null {
     case "mic-release":
     case "leave":
     case "list":
+    case "clock":
       return { type: m.type };
     default:
       return null;
@@ -171,7 +176,8 @@ export function parseServerMessage(text: string): ServerMessage | null {
         isTurn(m.turn) &&
         isAssignment(m.topology) &&
         (m.listed === undefined || typeof m.listed === "boolean") &&
-        (m.owner === undefined || isBytes(m.owner, ID_SIZE))
+        (m.owner === undefined || isBytes(m.owner, ID_SIZE)) &&
+        (m.now === undefined || isTime(m.now))
         ? (m as ServerMessage)
         : null;
     case "list":
@@ -195,6 +201,8 @@ export function parseServerMessage(text: string): ServerMessage | null {
       return isTurn(m.turn) ? (m as ServerMessage) : null;
     case "alive":
       return { type: "alive" };
+    case "clock":
+      return isTime(m.now) ? (m as ServerMessage) : null;
     case "error":
       return typeof m.reason === "string" ? (m as ServerMessage) : null;
     default:
@@ -215,6 +223,10 @@ function parseObject(text: string): Fields | null {
 
 function isBytes(value: unknown, size: number): boolean {
   return typeof value === "string" && value.length < 200 && fromBase64Url(value)?.length === size;
+}
+
+function isTime(value: unknown): boolean {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 function isSignal(m: Fields): boolean {
