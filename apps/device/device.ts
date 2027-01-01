@@ -4,6 +4,8 @@
 import { createPersonKey, createRoom, describeInvite, isPersonKey, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
 import { SUPERNODE, button, explain } from "../common/enter.ts";
+import { DEVICES, addDevices, addMyDevice, deviceTypes, forgetPerson, loadDevices, myDeviceId } from "../common/devices.ts";
+import type { Device } from "../common/devices.ts";
 import { drawQr } from "./qr.ts";
 
 const about = document.querySelector("#about")!;
@@ -15,6 +17,7 @@ const DONE = "org.example.person-done";
 const types: NonNullable<JoinOptions["types"]> = {
   [KEY]: { version: 1, check: (data) => isPersonKey((data as { key?: unknown } | null)?.key) },
   [DONE]: { version: 1, check: (data) => data === true },
+  ...deviceTypes,
 };
 const options: JoinOptions = { profile: { name: localStorage.getItem("name") || "名前なし", app: "org.example.device" }, types };
 
@@ -26,16 +29,45 @@ else start();
 
 function start(): void {
   const registered = localStorage.getItem("person") !== null;
+  const removed = localStorage.getItem("person-removed") ? "この端末の登録は、ほかの端末から削除されました。" : "";
   about.textContent = registered
     ? "この端末は登録済みです。ほかの端末を足すと、同じ人として見えます。"
-    : "ほかの端末と、同じ人として見えるようにします。すでに登録した端末があれば、そちらで始めてください。";
+    : removed + "ほかの端末と、同じ人として見えるようにします。すでに登録した端末があれば、そちらで始めてください。";
   step.replaceChildren(main(button("端末を足す", () => attempt(offer))));
   if (!registered) return;
   step.append(" ", button("この端末の登録を消す", () => {
     if (!confirm("この端末を、同じ人から外します。ほかの端末の登録は残ります。")) return;
-    localStorage.removeItem("person");
+    forgetPerson();
     start();
   }));
+  addMyDevice();
+  const list = document.createElement("ul");
+  const show = () => list.replaceChildren(...loadDevices().filter((d) => !d.gone).map(row));
+  show();
+  // チャットなどのタブが、ほかの端末から聞いた。
+  onstorage = ({ key }) => key === "devices" && list.isConnected && show();
+  const title = Object.assign(document.createElement("h2"), { textContent: "登録した端末" });
+  const note = document.createElement("p");
+  note.textContent = "ほかの端末は、同じルームで出会うと載ります。失くした端末や盗まれた端末は、削除しても、鍵が残っていれば同じ人だと名乗れます。その心配があるときは、残りの端末すべてで登録を消し、登録し直してください。";
+  step.append(title, list, note);
+
+  function row(device: Device): HTMLLIElement {
+    const item = document.createElement("li");
+    const isMe = device.id === myDeviceId();
+    const at = new Date(device.seen).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+    item.append(Object.assign(document.createElement("b"), { textContent: device.name }), isMe ? "（この端末）" : ` 最後に使ったのは ${at} `);
+    const mark = (change: Partial<Device>) => {
+      addDevices([{ ...device, ...change }]);
+      show();
+    };
+    if (device.removed) item.append("削除待ち。次に同じルームで出会うと、その端末の登録が消えます ", button("一覧から隠す", () => mark({ gone: true })));
+    else if (!isMe) {
+      item.append(button("削除", () => {
+        if (confirm(`${device.name} を、同じ人から外します。取り消せません。`)) mark({ removed: true });
+      }));
+    }
+    return item;
+  }
 }
 
 async function offer(): Promise<void> {
@@ -53,6 +85,7 @@ async function offer(): Promise<void> {
     }
   });
   step.replaceChildren(...(drawQr(canvas, url) ? [canvas] : []), copy);
+  let given: string | undefined;
   onlyTwo(room, (other, code) => {
     about.textContent = "足す端末に出ている 6 桁の数字を入れてください。";
     const form = document.createElement("form");
@@ -67,14 +100,20 @@ async function offer(): Promise<void> {
       form.querySelector("button")!.disabled = true;
       attempt(async () => {
         const key = localStorage.getItem("person") ?? createPersonKey();
-        localStorage.setItem("person", key);
+        usePerson(key);
+        given = other;
         await room.send(KEY, { key }, { to: other });
+        await room.send(DEVICES, loadDevices(), { to: other });
       });
     };
     step.replaceChildren(form);
     form.querySelector("input")!.focus();
   });
-  room.on("message", ({ type }) => type === DONE && finish(room));
+  room.on("message", ({ type, from, data }) => {
+    if (from.nodeId !== given) return;
+    if (type === DEVICES) addDevices(data);
+    if (type === DONE) finish(room);
+  });
 }
 
 // ---- 足す端末 ----
@@ -105,11 +144,15 @@ function receive(invite: string): void {
       about.textContent = "この数字を、もう 1 台の端末に入れてください。";
       step.replaceChildren(Object.assign(document.createElement("p"), { id: "code", textContent: code }));
     });
+    let giver: string | undefined;
     room.on("message", ({ type, from, data }) => {
+      if (type === DEVICES && from.nodeId === giver) addDevices(data);
       if (type !== KEY) return;
+      giver = from.nodeId;
       attempt(async () => {
-        localStorage.setItem("person", data.key);
+        usePerson(data.key);
         if (!localStorage.getItem("name")) localStorage.setItem("name", from.name);
+        await room.send(DEVICES, loadDevices(), { to: from.nodeId });
         await room.send(DONE, true, { to: from.nodeId });
         finish(room);
       });
@@ -118,6 +161,14 @@ function receive(invite: string): void {
 }
 
 // ---- 共通 ----
+
+/** 鍵を覚える。別の人だったなら、前の一覧は捨てる。 */
+function usePerson(key: string): void {
+  if (localStorage.getItem("person") !== key) forgetPerson();
+  localStorage.setItem("person", key);
+  localStorage.removeItem("person-removed");
+  addMyDevice();
+}
 
 /** 相手が 1 台のときだけ進める。3 台目がいれば、URL を盗み見た人かもしれないので、やめる。 */
 function onlyTwo(room: Room, found: (nodeId: string, code: string) => void): void {

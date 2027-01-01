@@ -5,7 +5,7 @@
 
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";
-import { button, groupPeople } from "./enter.ts";
+import { button, groupPeople, isMine } from "./enter.ts";
 import { landField } from "./land.ts";
 
 export const FRAME = "vein-room";
@@ -168,8 +168,7 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     room.on("member-leave", show);
     room.on("closed", show);
     const count = ({ past, from }: { past: boolean; from: Member }) => {
-      const isMine = from.person !== undefined && from.person === room.person; // 自分のほかの端末。
-      if (past || isMine || isReading(entry)) return;
+      if (past || isMine(room, from) || isReading(entry)) return;
       entry.unread++;
       show();
     };

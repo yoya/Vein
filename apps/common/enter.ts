@@ -4,6 +4,7 @@
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
 import { avatarFields } from "./avatar.ts";
+import { deviceTypes, startDevices } from "./devices.ts";
 import { landField, landTypes, startLand } from "./land.ts";
 import { FRAME, chooseRoom, isPast, keepLand, pastLand, roomTypes, showRoom } from "./rooms.ts";
 
@@ -42,15 +43,28 @@ export function button(label: string, onclick: () => void): HTMLButtonElement {
   return Object.assign(document.createElement("button"), { type: "button", textContent: label, onclick });
 }
 
-/** 参加者を、人ごとにまとめる。端末の登録をしていない人は、1 台ごとに別の人とみなす。mine は、自分のほかの端末。 */
+/** 同じブラウザのほかのタブが、直接教えてくれた nodeId。登録していなくても、確かに自分だと分かる。 */
+const myTabs = new Set<string>();
+
+/** 自分のほかの端末か、同じブラウザのほかのタブか。 */
+export function isMine(room: Room, { nodeId, person }: { nodeId?: string; person?: string }): boolean {
+  if (nodeId !== undefined && myTabs.has(nodeId)) return true;
+  // 登録する前から開いているタブでは、自分の person がない。登録した後に開いたタブの person で分かる。
+  return person !== undefined && (person === room.person || room.members.some((m) => m.person === person && myTabs.has(m.nodeId)));
+}
+
+/** 参加者を、人ごとにまとめる。端末の登録をしていない人は、1 台ごとに別の人とみなす。mine は、自分のほかの端末とタブ。 */
 export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } {
   const people = new Map<string, Member[]>();
+  const mine: Member[] = [];
   for (const member of room.members) {
+    if (isMine(room, member)) {
+      mine.push(member);
+      continue;
+    }
     const id = member.person ?? member.nodeId;
     people.set(id, [...(people.get(id) ?? []), member]);
   }
-  const mine = (room.person && people.get(room.person)) || [];
-  if (room.person) people.delete(room.person);
   return { mine, others: [...people.values()] };
 }
 
@@ -151,7 +165,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
       const person = localStorage.getItem("person") ?? undefined;
-      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes } };
+      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
@@ -165,6 +179,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       const land = wanted.get("land") ?? pastLand(invite);
       showHeader(room, location.origin + location.pathname + invite, name, (next) => saveName(host, next));
       showRoom(room, invite);
+      startDevices(room, () => (window.name === FRAME ? parent : window).location.reload());
       const decideLand = startLand(room, land, (next) => keepLand(invite, next));
       // 全員が抜けたルームに、招待で最初に入った。名前は消えているので、作るときと同じことを聞く。
       if (room.isFirst && !room.roomName) {
@@ -291,7 +306,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   // 左の欄で開いた、ほかのルームの名前とアイコンも一緒に変える。
   const outer = window.name === FRAME ? parent : window;
   const devices = document.createElement("p");
-  const register = Object.assign(document.createElement("a"), { target: "_blank", textContent: "ほかの端末も同じ人として登録する" });
+  const register = Object.assign(document.createElement("a"), { target: "_blank", textContent: "端末の登録と一覧" });
   register.href = `device?${new URLSearchParams({ supernode: describeInvite(invite).supernode })}`;
   devices.append(register);
 
@@ -418,6 +433,14 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     showMe();
     people.lastElementChild!.replaceChildren(...others.map(row));
   };
+  const tabs = new BroadcastChannel("vein-tabs");
+  tabs.onmessage = ({ data }) => {
+    if (myTabs.has(data)) return;
+    myTabs.add(data);
+    tabs.postMessage(room.nodeId); // 先に開いていたことを、相手にも伝える。
+    show();
+  };
+  tabs.postMessage(room.nodeId);
   room.on("member-join", show);
   room.on("member-leave", show);
   room.on("member-rename", show);

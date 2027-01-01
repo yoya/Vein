@@ -1,6 +1,6 @@
 // 文字とファイルのチャット。
 
-import { MY_ICON, button, enterRoom, explain, iconOf } from "../common/enter.ts";
+import { MY_ICON, button, enterRoom, explain, iconOf, isMine } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;
@@ -10,9 +10,8 @@ const { attach, file: picker, text } = compose.elements as unknown as Record<"at
 const room = await enterRoom("org.example.chat");
 
 /** 自分のほかの端末は、自分として見せる。 */
-const isMine = ({ person }: Member) => person !== undefined && person === room.person;
 const addTheirs = (from: Member, content: string, at: Date) =>
-  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
+  isMine(room, from) ? addPost("自分（ほかの端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
 
 // ---- 文字 ----
 
@@ -118,10 +117,10 @@ room.on("file", (file) => {
 
 // ---- 出入り ----
 
-room.on("member-join", (member) => addPost("", `${isMine(member) ? "自分のほかの端末" : member.name} がいます`, "note"));
+room.on("member-join", (member) => addPost("", `${isMine(room, member) ? "自分のほかの端末" : member.name} がいます`, "note"));
 room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変えました`, "note"));
 room.on("room-rename", ({ name }) => addPost("", `ルーム名は「${name}」です`, "note"));
-room.on("member-leave", (member) => addPost("", `${isMine(member) ? "自分のほかの端末" : member.name} が出ました`, "note"));
+room.on("member-leave", (member) => addPost("", `${isMine(room, member) ? "自分のほかの端末" : member.name} が出ました`, "note"));
 room.on("gap", ({ from, count }) => addPost("", `${from.name} からの ${count} 件が届きませんでした`, "note"));
 room.on("closed", () => compose.remove());
 
