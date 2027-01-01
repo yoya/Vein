@@ -160,12 +160,14 @@ void main() {
   }
   result = vec4(color, 1.0);
 }`;
-/** 輪郭線。形を、画面でほぼ同じ太さになるだけ太らせる。小さいものと遠いものには付けない。 */
+/** 輪郭線。形を、画面でほぼ同じ太さになるだけ太らせる。小さいもの、遠いもの、光るものには付けない。 */
 const OUTLINE_VERTEX = `#version 300 es
 layout(location=0) in vec3 at;
 layout(location=1) in vec3 normal;
 layout(location=2) in mat4 model;
+layout(location=6) in vec4 color;
 uniform mat4 view;
+uniform float bloom;
 out vec3 place, facing;
 void main() {
   vec4 world = model * vec4(at, 1.0);
@@ -178,7 +180,7 @@ void main() {
   world.xyz += (model[0].xyz * out1.x + model[1].xyz * out1.y + model[2].xyz * out1.z) * wide;
   facing = mat3(model) * (normal / (size * size));
   place = world.xyz;
-  gl_Position = small < 0.09 || far > 90.0 ? vec4(0.0, 0.0, 2.0, 1.0) : view * world;
+  gl_Position = small < 0.09 || far > 90.0 || color.a * bloom > 0.95 ? vec4(0.0, 0.0, 2.0, 1.0) : view * world;
 }`;
 const OUTLINE_FRAGMENT = `#version 300 es
 precision highp float;
@@ -190,6 +192,42 @@ void main() {
   if (dot(facing, eye - place) > 0.0) discard;
   float fog = 1.0 - exp(-pow(distance(eye, place) / 70.0, 2.0));
   result = vec4(mix(vec3(0.09, 0.08, 0.1), sky, fog), 1.0);
+}`;
+/**
+ * 光るもの（glow が 0.85 より大きいもの）のにじみ。こちらを向いた四角に、外ほど薄い光を重ねる。
+ * 画面全体をぼかす方法より軽く、輪郭のなめらかさ（antialias）もそのまま使える。
+ */
+const BLOOM_VERTEX = `#version 300 es
+layout(location=2) in mat4 model;
+layout(location=6) in vec4 color;
+uniform mat4 view;
+uniform vec3 eye, right, up;
+out vec2 at;
+out vec3 tint;
+out float clear, high;
+void main() {
+  at = vec2(gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4, gl_VertexID == 2 || gl_VertexID == 4 || gl_VertexID == 5) * 2.0 - 1.0;
+  float size = max(length(model[0]), max(length(model[1]), length(model[2])));
+  float wide = size * 0.5 + min(size * 2.2, 2.5);
+  vec3 center = model[3].xyz + normalize(eye - model[3].xyz) * size * 0.6;
+  tint = min(color.rgb, vec3(1.0));
+  clear = exp(-pow(distance(eye, center) / 130.0, 2.0));
+  vec3 corner = center + (right * at.x + up * at.y) * wide;
+  high = corner.y;
+  gl_Position = color.a > 0.85 ? view * vec4(corner, 1.0) : vec4(0.0, 0.0, 2.0, 1.0);
+}`;
+const BLOOM_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 at;
+in vec3 tint;
+in float clear, high;
+out vec4 result;
+void main() {
+  float near = max(0.0, 1.0 - length(at));
+  // 中心は少し明るく、外へ向かって、そのものの色で薄れる。
+  // 地面に当たる所で、直線に切れないようにする。
+  float cover = near * near * 0.7 * clear * smoothstep(0.0, 0.6, high);
+  result = vec4(mix(tint, vec3(1.0, 0.98, 0.86), smoothstep(0.6, 1.0, near) * 0.6) * cover, cover);
 }`;
 const FRAGMENT = `#version 300 es
 precision highp float;
@@ -279,6 +317,7 @@ export class Painter {
   #main!: WebGLProgram;
   #outline!: WebGLProgram;
   #backdrop!: WebGLProgram;
+  #bloom!: WebGLProgram;
   #empty!: WebGLVertexArrayObject;
   #shadow!: WebGLProgram;
   #target!: WebGLFramebuffer;
@@ -342,13 +381,41 @@ export class Painter {
     gl.uniform1f(gl.getUniformLocation(this.#main, "cell"), DOT * ratio);
     gl.uniform1i(gl.getUniformLocation(this.#main, "style"), STYLES.indexOf(this.style));
     this.#drawAll(gl.getUniformLocation(this.#main, "sketch"));
-    if (this.style === "plain") return;
+    if (this.style !== "plain") this.#drawOutline(eye, sky);
+    // 白黒では、光を描けないので、輪郭線を残す。
+    if (this.style !== "mono") this.#drawBloom(eye, target);
+  }
+
+  #drawOutline(eye: Vec, sky: Vec): void {
+    const gl = this.#gl;
     gl.useProgram(this.#outline);
+    gl.uniform1f(gl.getUniformLocation(this.#outline, "bloom"), this.style === "mono" ? 0 : 1);
     this.#matrix(this.#outline, "view", this.#view);
     for (const [name, value] of [["eye", eye], ["sky", sky]] as const) {
       gl.uniform3fv(gl.getUniformLocation(this.#outline, name), value as Vec & Float32List);
     }
     this.#drawAll();
+  }
+
+  #drawBloom(eye: Vec, target: Vec): void {
+    const gl = this.#gl;
+    const [right, up] = axes(normalize([eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]]));
+    gl.useProgram(this.#bloom);
+    this.#matrix(this.#bloom, "view", this.#view);
+    for (const [name, value] of [["eye", eye], ["right", right], ["up", up]] as const) {
+      gl.uniform3fv(gl.getUniformLocation(this.#bloom, name), value as Vec & Float32List);
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    // 動くものは除く。動物の瞳の光まで、にじませないため。
+    for (const { array, count } of this.#still) {
+      if (count === 0) continue;
+      gl.bindVertexArray(array);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    }
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
   #drawSky(eye: Vec, target: Vec, aspect: number, sky: Vec): void {
@@ -382,6 +449,7 @@ export class Painter {
     this.#main = link(gl, VERTEX, FRAGMENT);
     this.#backdrop = link(gl, SKY_VERTEX, SKY_FRAGMENT);
     this.#empty = gl.createVertexArray();
+    this.#bloom = link(gl, BLOOM_VERTEX, BLOOM_FRAGMENT);
     this.#outline = link(gl, OUTLINE_VERTEX, OUTLINE_FRAGMENT);
     this.#shadow = link(gl, VERTEX, SHADOW_FRAGMENT);
     const depth = gl.createTexture();
