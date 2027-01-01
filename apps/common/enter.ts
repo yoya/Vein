@@ -3,7 +3,7 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
-import { FRAME, chooseRoom, roomTypes, showRoom } from "./rooms.ts";
+import { FRAME, chooseRoom, isPast, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
@@ -120,8 +120,8 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   let name = params.get("name") || saved.name;
   // 初めての接続先には、確かめずに繋がない。招待を開かせるだけで、IP アドレスを知られるため。
   let askName = !saved.known || params.has("name");
-  // 公開ルームは、見知らぬ人に見えることを確かめる。読み込み直したときは聞かない。
-  let warn = publicName !== undefined && !sessionStorage.getItem(`public@${location.hash}`);
+  // 公開ルームは、見知らぬ人に見えることを確かめる。この端末で一度入ったルームなら、読み込み直しても、3D などを別のタブで開いても聞かない。
+  let warn = publicName !== undefined && !isPast(location.hash);
   // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
   let roomName = privateName ?? sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
 
@@ -154,7 +154,6 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
         ({ room, invite } = await createRoom({ supernode: server, ...options, kind: "public", roomName: publicName!, list }));
       } else if (invite && privateName === undefined) room = await joinRoom(invite, { ...options, roomName });
       else ({ room, invite } = await createRoom({ supernode: server, ...options, roomName }));
-      if (room.kind === "public") sessionStorage.setItem(`public@${invite}`, "1");
       params.delete("name"); // 読み込み直したときに、変えた名前が戻らないように。
       history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${invite}`);
       close();

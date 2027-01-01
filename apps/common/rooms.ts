@@ -29,6 +29,8 @@ function keepPast(invite: string, name: string): void {
   localStorage.setItem(PAST, JSON.stringify([{ invite, name, at: Date.now() }, ...rest].slice(0, MAX_PAST)));
 }
 
+export const isPast = (invite: string) => readPast().some((p) => p.invite === invite);
+
 const NO_NAME = "名前のないルーム";
 
 interface Known {

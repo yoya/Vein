@@ -988,10 +988,8 @@ const tests = {
     };
     const a = await openChat("Ann");
     await enter(a);
-    // 試験の枠は sessionStorage を共有する。別の人として、入る前の確かめから始める。
-    const forget = () => {
-      for (const key of Object.keys(sessionStorage)) if (key.startsWith("public@")) sessionStorage.removeItem(key);
-    };
+    // 試験の枠は localStorage を共有する。別の人として、入る前の確かめから始める。
+    const forget = () => localStorage.removeItem("rooms");
     const [create, createPrivate] = [...a.page.document.querySelectorAll("#rooms > div > button")];
     await until("いつもあるルームが、先頭に出る", () => lists(a)[1].querySelector("button")?.textContent === "みんなの広場");
     await until("公開ルームを作れる", () => !create.hidden);
@@ -1004,6 +1002,11 @@ const tests = {
     inner(a).querySelector("dialog button").click();
     await until("参加中が 2 つになる", () => lists(a)[0].children.length === 2 && pick(a, 0, name) && !inner(a).querySelector("dialog"));
     check(!pick(a, 1, name), "参加中のものが、下にも出た");
+    // 同じルームを別のタブで 3D で開く。一度入ったルームなので、注意はもう出さない。
+    const tab = await openFrame(`/world${inner(a).location.hash}`);
+    await until("確かめずに 3D に入る", () => tab.find("#me"));
+    check(!tab.find("dialog"), "3D で開いたら、注意がまた出た");
+    tab.frame.remove();
 
     const b = await openChat("Ben");
     await enter(b);
