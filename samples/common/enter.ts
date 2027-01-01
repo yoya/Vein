@@ -3,7 +3,7 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
-import { FRAME, roomTypes, showRoom } from "./rooms.ts";
+import { FRAME, chooseRoom, roomTypes, showRoom } from "./rooms.ts";
 
 const params = new URLSearchParams(location.search);
 /** 新しいルームを作るときの接続先。招待されたときは、招待の中の接続先を使う。 */
@@ -53,7 +53,7 @@ export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } 
 }
 
 /** 覚えている自分の名前。known は、その接続先で一度聞いたかどうか。 */
-export function savedName(host: string): { name: string; known: boolean } {
+function savedName(host: string): { name: string; known: boolean } {
   const known = localStorage.getItem(`name@${host}`);
   // ほかのタブで別の名前に変えていても、このタブの名前を続ける。
   return { name: sessionStorage.getItem("name") || known || localStorage.getItem("name") || "", known: !!known };
@@ -65,7 +65,7 @@ function saveName(host: string, name: string): void {
 }
 
 /** 自分の名前を聞いて、覚える。 */
-export async function askMyName(ask: Ask, host: string, problem = "", current = savedName(host).name): Promise<string> {
+async function askMyName(ask: Ask, host: string, problem = "", current = savedName(host).name): Promise<string> {
   const about = `接続先は ${host} です。同じルームの人には、互いの IP アドレスが見えます。名前は、次からは聞きません。`;
   const name = await ask("サーバーに繋ぐ", about, problem, "自分の名前", current);
   saveName(host, name);
@@ -74,7 +74,7 @@ export async function askMyName(ask: Ask, host: string, problem = "", current = 
 
 /**
  * ルームに入れるまで待つ。app はアプリの名前、types は独自の種類。
- * 自分の名前は、初めて繋ぐスーパーノードでだけ聞く。ルーム名は、ルームを作るときに聞く。
+ * 自分の名前は、初めて繋ぐスーパーノードでだけ聞く。招待がなければ、ルームの一覧を出して選んでもらう。
  */
 export async function enterRoom(app: string, types: JoinOptions["types"] = {}): Promise<Room> {
   // 開いたままのページで別の招待を開くと、# の後ろだけが変わり、自動では読み込み直されない。
@@ -84,7 +84,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   const wanted = new URLSearchParams(location.hash.slice(1));
   let server = SUPERNODE;
   let publicName = wanted.get("public") ?? undefined;
-  const privateName = wanted.get("private") ?? undefined;
+  let privateName = wanted.get("private") ?? undefined;
   try {
     if ((publicName ?? privateName) !== undefined) server = new URL(wanted.get("server") ?? SUPERNODE).href;
     else if (location.hash) ({ supernode: server, roomName: publicName } = describeInvite(location.hash));
@@ -102,10 +102,18 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   let roomName = privateName ?? sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
 
   const { ask, close } = openQuestions();
+  const back = button("ルームの一覧に戻る", () => {
+    history.replaceState(null, "", location.pathname + location.search);
+    location.reload();
+  });
   for (let problem = ""; ; ) {
     if (askName) name = await askMyName(ask, host, problem, name);
-    if (!location.hash && roomName === undefined) {
-      roomName = await ask("新しいルームを作る", "招待 URL を渡した人だけが入れます。後から入った人には、それまでの会話も見えます。", askName ? "" : problem, "ルーム名");
+    if (!location.hash) {
+      close();
+      params.delete("name"); // もう聞いた。
+      history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}`);
+      location.hash = await chooseRoom(new URL(server).href); // 読み込み直して、そのルームに入る。「戻る」で一覧に戻れる。
+      return new Promise(() => {});
     }
     if (warn) {
       await ask(`公開ルーム「${publicName}」に入る`, `接続先は ${host} です。誰でも入れるので、見知らぬ人にも IP アドレスと会話が見えます。スーパーノードの運用者も会話を見ることができます。秘密の話には使わないでください。`);
@@ -133,8 +141,15 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       problem = explain(error);
       const code = error instanceof VeinError ? error.code : undefined;
       if (code === "invalid-data") askName = true;
-      else if (code === "invalid-room-name" && !location.hash) roomName = undefined;
-      else await ask("ルームに入れませんでした", problem);
+      else if (code === "invalid-room-name" && wanted.size > 0) {
+        const next = await ask("ルーム名を変える", "", problem, "ルーム名");
+        if (publicName === undefined) roomName = privateName = next;
+        else publicName = next;
+      } else {
+        if (window.name !== FRAME) document.querySelector("dialog form")!.append(back);
+        await ask("ルームに入れませんでした", problem);
+        back.remove();
+      }
     }
   }
 }
@@ -142,7 +157,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
 type Ask = (heading: string, text: string, problem?: string, label?: string, value?: string) => Promise<string>;
 
 /** 入る前に、1 つずつ聞く欄。label を省くと、確かめるだけになる。 */
-export function openQuestions(): { ask: Ask; close: () => void } {
+function openQuestions(): { ask: Ask; close: () => void } {
   const dialog = document.createElement("dialog");
   dialog.innerHTML = `
     <form>

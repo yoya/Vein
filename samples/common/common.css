@@ -75,6 +75,11 @@ iframe.shown { visibility: visible; }
   #rooms li button { padding: 0.4rem 0.7rem; }
   iframe { inset: 0 0 0 16rem; width: calc(100% - 16rem); height: 100dvh; }
 }
+/* 招待なしで開いたときは、一覧だけを画面全体に出す。 */
+#rooms.lobby { inset: 0; width: auto; height: 100dvh; overflow-y: auto; border: 0; background: var(--back); }
+#rooms.lobby > button { display: none; }
+#rooms.lobby:not(.open) > div { position: static; visibility: visible; max-width: 30rem; max-height: none; margin: 1rem auto; padding: 1rem; border: 1px solid var(--line); box-shadow: none; }
+#rooms h1 { margin: 0; font-size: 1.2rem; }
 
 dialog { width: min(24rem, 92vw); padding: 1.5rem; border: 0; border-radius: 1rem; background: var(--card); color: inherit; box-shadow: 0 1rem 3rem #0005; }
 dialog h1 { font-size: 1.2rem; margin: 0; }

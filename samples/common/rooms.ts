@@ -1,4 +1,5 @@
-// ルームの一覧。上に参加中のルーム、下に参加していない公開ルームを並べ、選んだものを見せる。
+// ルームの一覧。参加中のルーム、以前入ったルーム、参加していない公開ルームを並べ、選んだものを見せる。
+// 招待なしで開いたときは、先にこの一覧だけを画面全体に出す。
 // 広い画面では左の欄に出し続け、狭い画面では上のボタンから開くメニューにする。
 // 2 つ目からのルームは、同じページを <iframe> で重ねて開く。だから各サンプルは、1 つのルームだけを考えればよい。
 
@@ -11,6 +12,24 @@ const REFRESH = 20_000;
 /** 参加者に、自分の知っている公開ルームを知らせる種類。まだ試しなので、Vein の標準の種類にはしていない。 */
 const KNOWN = "org.example.rooms";
 const MAX_KNOWN = 20;
+/** 以前入ったルーム。招待には鍵が入っているので、この端末の外には出さない。 */
+const PAST = "rooms";
+const MAX_PAST = 20;
+
+interface Past {
+  invite: string;
+  name: string;
+  at: number;
+}
+
+const readPast = (): Past[] => JSON.parse(localStorage.getItem(PAST) ?? "[]");
+const forgetPast = (invite: string) => localStorage.setItem(PAST, JSON.stringify(readPast().filter((p) => p.invite !== invite)));
+function keepPast(invite: string, name: string): void {
+  const rest = readPast().filter((p) => p.invite !== invite);
+  localStorage.setItem(PAST, JSON.stringify([{ invite, name, at: Date.now() }, ...rest].slice(0, MAX_PAST)));
+}
+
+const NO_NAME = "名前のないルーム";
 
 interface Known {
   invite: string;
@@ -44,13 +63,21 @@ interface Joined {
 /** ルームに入ったら呼ぶ。重ねて開いたページなら、外側の欄に載せてもらう。 */
 export function showRoom(room: Room, invite: string): void {
   if (window.name === FRAME) parent.dispatchEvent(new CustomEvent(FRAME, { detail: { room, invite, frame: window.frameElement } }));
-  else showSidebar(room, invite);
+  else showRooms(describeInvite(invite).supernode, { room, invite });
 }
 
-function showSidebar(firstRoom: Room, firstInvite: string): void {
+/** 一覧だけを出し、選んだルームか、新しく作るルームを、URL の # から後ろの形で返す。 */
+export function chooseRoom(supernode: string): Promise<string> {
+  return new Promise((resolve) => showRooms(supernode, undefined, resolve));
+}
+
+function showRooms(supernode: string, first?: { room: Room; invite: string }, choose?: (hash: string) => void): void {
   const joined: Joined[] = [];
   let current: Joined | undefined;
   let restored = false;
+  let loaded = false;
+  /** 新しいルームを作る先。 */
+  const home = () => (joined[0] ? describeInvite(joined[0].invite).supernode : supernode);
   /** スーパーノードごとの一覧。 */
   const lists = new Map<string, RoomList>();
   /** 参加者が教えてくれたもの。本当かどうかは分からない。 */
@@ -58,9 +85,15 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
 
   const side = document.createElement("aside");
   side.id = "rooms";
-  side.innerHTML = "<div><h2>参加中</h2><ul></ul><h2>参加していない公開ルーム</h2><input placeholder='名前で検索' aria-label='公開ルームを検索' autocomplete='off'><ul></ul><p></p></div>";
+  side.innerHTML = "<div><h1>ルームを選ぶ</h1><h2>参加中</h2><ul></ul><h2>以前入ったルーム</h2><ul></ul><h2>参加していない公開ルーム</h2><input placeholder='名前で検索' aria-label='公開ルームを検索' autocomplete='off'><ul></ul><p></p></div>";
   const menu = side.firstElementChild!;
-  const [, mine, , , others, note] = menu.children as unknown as HTMLElement[];
+  const [title, mineTitle, mine, pastTitle, past, othersTitle, , others, note] = menu.children as unknown as HTMLElement[];
+  title!.hidden = !choose;
+  mineTitle!.hidden = !!choose;
+  if (choose) {
+    side.className = "lobby";
+    othersTitle!.textContent = "公開ルーム";
+  }
   const search = menu.querySelector("input")!;
   search.oninput = () => show();
   /** 狭い画面でだけ使う。広い画面では、いつも出ている。 */
@@ -86,6 +119,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     select(entry);
   };
   const open = (hash: string, name: string) => {
+    if (choose) return choose(hash);
     const frame = document.createElement("iframe");
     frame.name = FRAME;
     frame.title = name;
@@ -106,7 +140,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     joined.splice(joined.indexOf(entry), 1);
     const next = joined[0];
     // 読み込み直したときに、離れたルームへ戻らないように。
-    if (!entry.frame) history.replaceState(null, "", `${location.pathname}${location.search}${next?.invite ?? ""}`);
+    if (!entry.frame || !next) history.replaceState(null, "", `${location.pathname}${location.search}${next?.invite ?? ""}`);
     if (!next) location.reload();
     else if (entry === current) select(next);
     else show();
@@ -114,7 +148,8 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
   const enter = (entry: Joined, room: Room, invite: string) => {
     Object.assign(entry, { room, invite });
     const rename = () => {
-      entry.name = room.roomName ?? "名前のないルーム";
+      entry.name = room.roomName ?? NO_NAME;
+      keepPast(invite, room.roomName ?? "");
       show();
     };
     room.on("room-rename", rename);
@@ -153,7 +188,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
   });
 
   async function refresh(): Promise<void> {
-    const servers = new Set(joined.filter((e) => e.room).map((e) => describeInvite(e.invite).supernode));
+    const servers = new Set(choose ? [supernode] : joined.filter((e) => e.room).map((e) => describeInvite(e.invite).supernode));
     for (const server of lists.keys()) if (!servers.has(server)) lists.delete(server);
     await Promise.all([...servers].map(async (server) => {
       try {
@@ -162,6 +197,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
         lists.delete(server);
       }
     }));
+    loaded = true;
     for (const [invite, { at }] of told) if (Date.now() - at > 3 * REFRESH) told.delete(invite);
     // 教えるのは、招待した人だけの private room の中で、一覧に載っているものだけ。人から聞いたものは、また教えない。
     const known = [...lists.values()].flatMap(({ rooms }) => rooms.filter((r) => r.members > 0).map(({ invite, members }) => ({ invite, members })));
@@ -178,7 +214,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
   function show(): void {
     // 読み込み直しても、同じルームに戻れるように。
     const rest = joined.slice(1).filter((e) => e.room).map(({ invite, name }) => ({ invite, name }));
-    if (restored) sessionStorage.setItem(`joined@${joined[0]!.invite}`, JSON.stringify(rest));
+    if (restored && joined[0]) sessionStorage.setItem(`joined@${joined[0].invite}`, JSON.stringify(rest));
     if (current && isReading(current)) current.unread = 0;
     toggle.textContent = "ルーム一覧 ▾";
     const total = joined.reduce((sum, { unread }) => sum + unread, 0);
@@ -194,6 +230,22 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     const rooms = new Map<string, { members: number; from?: string }>(told);
     for (const list of lists.values()) for (const { invite, members } of list.rooms) rooms.set(invite, { members });
     for (const { invite } of joined) rooms.delete(invite);
+    // 公開ルームの一覧にあるものは、そちらにだけ出す。
+    const before = readPast().filter(({ invite }) => !rooms.has(invite) && !joined.some((e) => e.invite === invite));
+    pastTitle!.hidden = before.length === 0;
+    past!.replaceChildren(...before.map(({ invite, name, at }) => {
+      const choose = button(name || NO_NAME, () => {
+        // 誰もいなくても、前の名前で入り直せるように。
+        if (name) sessionStorage.setItem(`room@${invite}`, name);
+        open(invite, name || NO_NAME);
+      });
+      const forget = button("×", () => {
+        forgetPast(invite);
+        show();
+      });
+      forget.ariaLabel = forget.title = `${name || NO_NAME} を一覧から消す`;
+      return row(choose, new Date(at).toLocaleDateString([], { month: "numeric", day: "numeric" }), forget);
+    }));
     const words = foldName(search.value).split(/\s+/);
     const found = [...rooms].filter(([invite]) => words.every((word) => foldName(describeInvite(invite).roomName!).includes(word)));
     others!.replaceChildren(...found.map(([invite, { members, from }]) => {
@@ -202,11 +254,13 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
       choose.title = `接続先: ${new URL(supernode).host}`;
       return row(choose, `${members} 人${from ? `・${from} から` : ""}`);
     }));
-    const usable = lists.get(describeInvite(joined[0]!.invite).supernode)?.open;
+    const usable = lists.get(home())?.open;
     create.hidden = !usable;
     search.hidden = !usable && rooms.size === 0;
     note!.textContent = found.length > 0 && usable ? ""
       : search.value.trim() ? "見つかりません。一覧に載っていないルームには、「公開ルームを作る」で同じ名前を入れると入れます"
+      : !loaded ? "読み込み中…"
+      : usable === undefined ? "スーパーノードに繋がりません"
       : usable ? "今はありません" : "このスーパーノードでは、公開ルームを使えません";
   }
 
@@ -216,7 +270,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     dialog.innerHTML = `
       <form>
         <h1>${isPublic ? "公開ルームを作る" : "非公開ルームを作る"}</h1>
-        <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームがあれば、そこに入ります。" : "招待 URL を渡した人だけが入れます。一覧には載りません。"}</p>
+        <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームがあれば、そこに入ります。" : "招待 URL を渡した人だけが入れます。公開ルームの一覧には載りません。後から入った人には、それまでの会話も見えます。"}</p>
         <label>ルーム名 <input required maxlength="64" autocomplete="off"></label>
         ${isPublic ? '<label><input type="checkbox"> 誰でも見られる一覧に載せる</label>' : ""}
         <button class="main">作る</button>
@@ -226,7 +280,7 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     dialog.querySelector("form")!.onsubmit = (event) => {
       event.preventDefault();
       dialog.close();
-      const server = describeInvite(joined[0]!.invite).supernode;
+      const server = home();
       open(`#${new URLSearchParams({ [kind]: name!.value, server, ...(listed?.checked && { list: "1" }) })}`, name!.value);
     };
     dialog.onclose = () => dialog.remove();
@@ -234,12 +288,17 @@ function showSidebar(firstRoom: Room, firstInvite: string): void {
     dialog.showModal();
   }
 
-  const first: Joined = { invite: firstInvite, name: "", unread: 0, frame: undefined };
-  add(first);
-  enter(first, firstRoom, firstInvite);
-  for (const { invite, name } of JSON.parse(sessionStorage.getItem(`joined@${firstInvite}`) ?? "[]")) open(invite, name);
-  restored = true;
-  select(first);
+  if (first) {
+    const entry: Joined = { invite: first.invite, name: "", unread: 0, frame: undefined };
+    add(entry);
+    enter(entry, first.room, first.invite);
+    for (const { invite, name } of JSON.parse(sessionStorage.getItem(`joined@${first.invite}`) ?? "[]")) open(invite, name);
+    restored = true;
+    select(entry);
+  } else {
+    show();
+    void refresh();
+  }
   setInterval(() => document.hidden || refresh(), REFRESH);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;

@@ -188,13 +188,19 @@ async function openChat(name, hash = "", page = `/?supernode=${encodeURIComponen
   const chat = await openFrame(`${page}name=${name}${hash}`);
   // 試験では、ファイルを本当には保存しない。
   chat.saved = [];
-  chat.page.HTMLAnchorElement.prototype.click = function () { chat.saved.push(this.download); };
+  const hook = () => (chat.page.HTMLAnchorElement.prototype.click = function () { chat.saved.push(this.download); });
+  hook();
+  chat.frame.addEventListener("load", hook); // 一覧で選ぶと、読み込み直される。
   await until("名前の欄が出る", () => chat.find("dialog[open]"));
   return chat;
 }
-/** 聞かれたことに答えて入る。空の欄は、ルーム名だけのはず。 */
+/** 聞かれたことに答えて入る。空の欄は、ルーム名だけのはず。一覧が出たら、非公開ルームを作る。 */
 const enter = (chat, roomName = "試験") => until("入る", () => {
-  if (!chat.find("dialog")) return chat.find("#me");
+  if (!chat.find("dialog")) {
+    chat.find("#rooms.lobby > div > button:last-child")?.click();
+    return chat.find("#me");
+  }
+  if (!chat.find("dialog[open]")) return false; // 開く前に押すと、ただのフォームとして送られ、ページが移る。
   const input = chat.find("dialog input:enabled");
   if (input && !input.value) input.value = roomName;
   chat.find("dialog button:enabled")?.click();
@@ -828,7 +834,8 @@ const tests = {
 
   async "サンプルの左の欄：公開ルームを作り、一覧から選んで入り、切り替え、出る。別のスーパーノードの分は、参加者から伝わる"() {
     const name = `公園 ${crypto.randomUUID().slice(0, 8)}`;
-    const lists = (c) => [...c.page.document.querySelectorAll("#rooms ul")];
+    // 参加中と公開ルーム。間にある「以前入ったルーム」は除く。
+    const lists = (c) => [...c.page.document.querySelectorAll("#rooms ul")].filter((_, i) => i !== 1);
     const pick = (c, i, label) => [...lists(c)[i].querySelectorAll("li button")].find((b) => b.textContent === label);
     const inner = (c) => c.page.document.querySelector("iframe.shown")?.contentDocument;
     const say = (doc, text) => {
@@ -1024,11 +1031,11 @@ const tests = {
     await until("名前を聞く", () => first.text("dialog label").trim() === "自分の名前");
     first.find("dialog input").value = "Alice";
     first.find("dialog form").requestSubmit();
-    await until("続けて、ルーム名だけを聞く", () => first.text("dialog label").trim() === "ルーム名");
+    await until("続けて、一覧が出る", () => first.find("#rooms.lobby") && !first.find("dialog") && first.text("#rooms").includes("みんなの広場"));
     await enter(first);
     await until("その名前で入る", () => first.text("#me") === "Alice" && first.page.location.pathname === "/");
     const again = await openFrame(`/${query}`);
-    await until("次からは聞かない", () => again.text("dialog label").trim() === "ルーム名");
+    await until("次からは聞かない", () => again.find("#rooms.lobby") && !again.find("dialog"));
     again.frame.remove();
     for (const path of ["/chat", "/samples/chat/"]) {
       const old = await openFrame(`${path}${query}${first.page.location.hash}`);
@@ -1043,12 +1050,14 @@ const tests = {
     const known = await openChat("Alice");
     await enter(known);
     // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
-    const a = await openFrame(`/?supernode=${encodeURIComponent(config.main)}`);
+    const lobby = `/?supernode=${encodeURIComponent(config.main)}`;
+    const a = await openFrame(lobby);
     const answer = (value) => {
       a.find("dialog input").value = value;
       a.find("dialog form").requestSubmit();
     };
-    await until("ルーム名を聞く", () => a.find("dialog[open]"));
+    await until("一覧が出る", () => a.find("#rooms.lobby"));
+    a.find("#rooms > div > button:last-child").click();
     check(a.text("dialog label").trim() === "ルーム名", "名前をまた聞いた");
     answer("\u202e");
     await until("使えないルーム名を断る", () => a.text("dialog [role=alert]").includes("使えない文字"));
@@ -1060,6 +1069,19 @@ const tests = {
     check(!a.find("dialog"), "読み込み直したら、また聞いた");
     const { hash } = a.page.location;
     for (const c of [known, a]) c.frame.remove();
+    // 招待なしで開くと、以前入ったルームから選べる。
+    const list = await openFrame(lobby);
+    const row = (c) => [...c.page.document.querySelectorAll("#rooms ul")][1].querySelector("li");
+    await until("以前入ったルームに出る", () => list.find("#rooms.lobby") && row(list)?.textContent.startsWith("作戦会議"));
+    sessionStorage.removeItem(`room@${hash}`);
+    row(list).querySelector("button").click();
+    await until("誰もいなくても、前の名前で入り直す", () => list.text("#room") === "作戦会議" && list.page.location.hash === hash && !list.find("dialog"));
+    // 最後のルームから出ると、一覧に戻る。
+    list.page.document.querySelector("#rooms li button:last-child").click();
+    await until("一覧に戻る", () => list.find("#rooms.lobby") && row(list)?.textContent.startsWith("作戦会議"));
+    row(list).querySelector("button:last-child").click();
+    check(!row(list)?.textContent.startsWith("作戦会議") && !localStorage.getItem("rooms").includes(hash), "一覧から消しても、招待が残った");
+    list.frame.remove();
     // 全員が抜けたルームに、招待で最初に入る。
     sessionStorage.removeItem(`room@${hash}`);
     const back = await openFrame(`/${hash}`);

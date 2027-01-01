@@ -24,15 +24,14 @@ const tools = {
   async open(url) {
     frame.src = url;
     await new Promise((resolve) => (frame.onload = resolve));
-    // 隠れている窓では描画の合図が来ない。来なくても描くようにする。
-    frame.contentWindow.requestAnimationFrame = (draw) => setTimeout(draw, 16);
   },
   /** 聞かれたことに答えて入る。 */
   async enter() {
     while (!tools.find("#me") || tools.find("dialog")) {
-      const input = tools.find("dialog input:enabled");
+      if (!tools.find("dialog")) tools.find("#rooms.lobby > div > button:last-child")?.click(); // 一覧から、非公開ルームを作る。
+      const input = tools.find("dialog[open] input:enabled");
       if (input && !input.value) input.value = "試験";
-      tools.find("dialog button:enabled")?.click();
+      tools.find("dialog[open] button:enabled")?.click();
       await sleep(100);
     }
   },
@@ -83,6 +82,8 @@ const tools = {
   },
   inked: (x, y) => tools.find("canvas").getContext("2d").getImageData(x, y, 1, 1).data[3] > 200,
 };
+// 隠れている窓では描画の合図が来ない。来なくても描くようにする。
+frame.addEventListener("load", () => (frame.contentWindow.requestAnimationFrame = (draw) => setTimeout(draw, 16)));
 document.addEventListener("visibilitychange", () => (tools.hidden += document.hidden ? 1 : 0));
 
 // 止まっている間に通信が切れることがある。同じ指示が 2 度来ても、1 度だけ行う。
