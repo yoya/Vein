@@ -7,6 +7,7 @@ import { LANDS, onLand } from "../common/land.ts";
 import type { Member } from "../../src/client/index.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
+import { BOX_HEARING, Boxes, MAX_BOXES, boxTypes } from "./box.ts";
 import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
 import { landOf } from "./lands.ts";
@@ -36,7 +37,8 @@ const scene = get<HTMLCanvasElement>("#scene");
 const talk = get<HTMLButtonElement>("#talk");
 const log = get("#log");
 
-const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
+const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose }, ...boxTypes });
+const boxes = new Boxes(room);
 
 let land = landOf("town");
 
@@ -213,6 +215,15 @@ function hush(nodeId: string): void {
   voices.delete(nodeId);
 }
 
+/** 音の出る所を、自分から見た向きに置く。 */
+function aim({ positionX, positionY, positionZ }: PannerNode, x: number, y: number, z: number): void {
+  const [dx, dz] = [x - mine.pose.x, z - mine.pose.z];
+  const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
+  for (const [param, value] of [[positionX, dx * c - dz * s], [positionY, y - mine.pose.y], [positionZ, dx * s + dz * c]] as const) {
+    param.setTargetAtTime(value, audio.currentTime, 0.05); // 急に動かすと、雑音になる。
+  }
+}
+
 const sound = new Float32Array(512);
 /** 声を、話す人のいる方向と距離から聞こえるようにする。町にいない人（別のアプリから話す人）の声は、すぐ前から聞こえる。 */
 function placeVoices(): void {
@@ -225,13 +236,51 @@ function placeVoices(): void {
     }
     voice.meter.getFloatTimeDomainData(sound);
     avatar.loud = Math.min(1, Math.sqrt(sound.reduce((sum, v) => sum + v * v, 0) / sound.length) * 8);
-    const [dx, dz] = [avatar.pose.x - mine.pose.x, avatar.pose.z - mine.pose.z];
-    const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
-    const { positionX, positionY, positionZ } = voice.place;
-    for (const [param, value] of [[positionX, dx * c - dz * s], [positionY, avatar.pose.y - mine.pose.y], [positionZ, dx * s + dz * c]] as const) {
-      param.setTargetAtTime(value, audio.currentTime, 0.05); // 急に動かすと、雑音になる。
-    }
+    aim(voice.place, avatar.pose.x, avatar.pose.y, avatar.pose.z);
   }
+}
+
+// ---- ミュージックボックス ----
+
+const boxButton = get<HTMLButtonElement>("#box");
+const boxPanel = get("#box-panel");
+const boxPlace = new PannerNode(audio, { panningModel: "HRTF", distanceModel: "linear", refDistance: 2, maxDistance: BOX_HEARING, positionZ: -1 });
+audio.createMediaElementSource(boxes.player.audio).connect(boxPlace).connect(audio.destination);
+boxPanel.append(boxes.player.panel);
+
+const atHand = () => boxes.within(mine.pose.x, mine.pose.y, mine.pose.z);
+boxButton.onclick = () => {
+  placeBox(); // 画面が裏にあった後は、どれが近いかが古い。
+  if (atHand()) {
+    boxPanel.hidden = !boxPanel.hidden;
+    return;
+  }
+  if (boxes.placed.length >= MAX_BOXES) return write(`ミュージックボックスは ${MAX_BOXES} 台までです。どれかを片付けてください`);
+  // 自分の体に隠れないよう、右の前に、自分のほうへ向けて置く。
+  const { x, y, z, yaw } = mine.pose;
+  const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
+  const at = land.pushOut(x - s * 1.5 + c * 1.4, y, z - c * 1.5 - s * 1.4);
+  boxes.put(at.x, land.floorAt(at.x, y, at.z), at.z, Math.atan2(x - at.x, z - at.z));
+  placeBox(); // すぐに曲を足せるように。
+  boxPanel.hidden = false;
+};
+get("#box-close").onclick = () => {
+  boxPanel.hidden = true;
+  scene.focus();
+};
+get("#box-remove").onclick = () => {
+  const box = atHand();
+  if (box && confirm("このミュージックボックスを片付けます。入れた曲も、全員の所から消えます。")) boxes.remove(box);
+};
+/** 一番近い 1 台を、置いてある向きと距離から鳴らす。離れたら、操作する欄を閉じる。 */
+function placeBox(): void {
+  const { x, y, z } = mine.pose;
+  const box = boxes.listen(x, y, z);
+  if (box) aim(boxPlace, box.x, box.y + 1, box.z);
+  const near = atHand() !== undefined;
+  const label = near ? "♪ 曲を選ぶ" : "♪ 置く";
+  if (boxButton.textContent !== label) boxButton.textContent = label;
+  if (!near) boxPanel.hidden = true;
 }
 
 // ---- 文字 ----
@@ -310,9 +359,14 @@ function act(name: Pose["act"]): void {
   waveUntil = performance.now() + 2500;
 }
 let waveUntil = 0;
-get("#jump").onclick = jump;
-get("#wave").onclick = () => act("wave");
-get("#dance").onclick = () => act("dance");
+const moves = get<HTMLSelectElement>("#moves");
+moves.onchange = () => {
+  const move = moves.value;
+  moves.value = ""; // 同じものを続けて選べるようにする。
+  scene.focus();
+  if (move === "jump") jump();
+  else act(move as Pose["act"]);
+};
 
 /** 触れている指かマウスの、始めの場所と今の場所。 */
 const pointers = new Map<number, { walks: boolean; x0: number; y0: number; x: number; y: number }>();
@@ -380,7 +434,8 @@ function walk(seconds: number): void {
     const speed = ((running ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
-    ({ x, z } = land.pushOut(x + dx * speed, y, z + dz * speed));
+    ({ x, z } = boxes.pushOut(x + dx * speed, y, z + dz * speed));
+    ({ x, z } = land.pushOut(x, y, z));
     yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
     if (act === "dance") act = "";
   }
@@ -413,6 +468,7 @@ function draw(time: number, everyone: Person[]): void {
   for (const { avatar } of everyone) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
+  boxes.draw(parts, time / 1000);
   land.moving?.(parts, new Date());
   painter!.draw({ eye, target }, parts);
 
@@ -446,6 +502,7 @@ function frame(time: number): void {
   walk(seconds);
   for (const { avatar } of people.values()) avatar.step(seconds);
   placeVoices();
+  placeBox();
   const everyone = [me, ...people.values()];
   for (const person of everyone) {
     if (person.quietAt && performance.now() > person.quietAt) {
@@ -459,7 +516,7 @@ function frame(time: number): void {
   if (covered) return;
   if (painter) draw(time, everyone);
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
-  drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
+  drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks, boxes.placed);
 }
 scene.focus();
 requestAnimationFrame(frame);

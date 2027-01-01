@@ -1,0 +1,194 @@
+// 3D の中に置くミュージックボックス。近くにいる人だけに、置いた所から聞こえる。設計は docs/DESIGN.md の 7.10。
+// 曲と時刻のそろえ方は、ルームの BGM と同じ部品を使う。
+
+import type { JoinOptions, Room } from "../../src/client/index.ts";
+import { Player, hushBgm, isGiver, sources, updatePlayers } from "../common/music.ts";
+import type { Source } from "../common/music.ts";
+import { isPlaylist, mergePlaylists, nowPlaying } from "../common/playlist.ts";
+import type { Playlist } from "../common/playlist.ts";
+import { multiply, place } from "./draw.ts";
+import type { Parts, Shape, Vec } from "./draw.ts";
+import { RADIUS } from "./land.ts";
+
+const BOX = "org.example.world.box";
+/** 置ける数。 */
+export const MAX_BOXES = 4;
+/** 受け取る数。同時に置かれたときと、片付けたものの分だけ多い。 */
+const MAX_KEPT = 20;
+/** 聞こえる距離。 */
+export const BOX_HEARING = 20;
+/** 操作できる距離。 */
+const REACH = 3.5;
+/** 人の中心が、箱の中心に近づける距離。 */
+const LEAST = 1;
+const MAX_Y = 30;
+
+export interface Box {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  /** 片付けた。遅れて届いた古い知らせから、戻ってこないようにする。 */
+  gone?: true;
+  list: Playlist;
+}
+
+export function isBox(data: unknown): data is Box {
+  const { id, x, y, z, yaw, gone, list } = (data ?? {}) as Partial<Box>;
+  return typeof id === "string" && /^[\w-]{1,40}$/.test(id) && [x, y, z, yaw].every(Number.isFinite) &&
+    Math.hypot(x!, z!) <= RADIUS + 1 && y! >= 0 && y! <= MAX_Y && (gone === undefined || gone === true) && isPlaylist(list);
+}
+
+/** 届く順番によらず、全員が同じ箱になる。場所は変えられず、片付けたら戻らない。 */
+export function mergeBoxes(a: Box, b: Box): Box {
+  const key = ({ x, y, z, yaw }: Box) => JSON.stringify([x, y, z, yaw]);
+  const { id, x, y, z, yaw } = key(a) >= key(b) ? a : b;
+  if (a.gone || b.gone) return { id, x, y, z, yaw, gone: true, list: { songs: [], gone: [] } };
+  return { id, x, y, z, yaw, list: mergePlaylists(a.list, b.list) };
+}
+
+export const boxTypes: NonNullable<JoinOptions["types"]> = { [BOX]: { version: 1, check: isBox } };
+
+type Placed = Box & Source;
+
+export class Boxes {
+  readonly player: Player;
+  readonly #room: Room;
+  readonly #all = new Map<string, Placed>();
+
+  constructor(room: Room) {
+    this.#room = room;
+    this.player = new Player(room, "box", "まだ曲がありません。足すと、近くの人に聞こえます。");
+    room.on("message", ({ type, data }) => type === BOX && this.#set(data));
+    room.on("member-join", ({ nodeId, types }) => {
+      if (isGiver(room, nodeId, types, BOX)) for (const box of this.#all.values()) this.#send(box, nodeId);
+    });
+  }
+
+  /** 置いてあるもの。 */
+  get placed(): Placed[] {
+    return [...this.#all.values()].filter((box) => !box.gone);
+  }
+
+  put(x: number, y: number, z: number, yaw: number): void {
+    const round = (value: number) => Math.round(value * 100) / 100;
+    const box: Box = { id: crypto.randomUUID(), x: round(x), y: round(y), z: round(z), yaw: round(yaw), list: { songs: [], gone: [] } };
+    this.#set(box);
+    this.#send(box);
+  }
+
+  remove(box: Box): void {
+    for (const { id } of box.list.songs) this.#room.removeFile(id).catch(() => {}); // 自分が足した曲だけ消せる。
+    this.#set({ ...box, gone: true });
+    this.#send(box);
+  }
+
+  /** 操作できる所にある、一番近いもの。 */
+  within(x: number, y: number, z: number): Placed | undefined {
+    const box = this.#nearest(x, y, z);
+    return box && distance(box, x, y, z) < REACH ? box : undefined;
+  }
+
+  /** 一番近い 1 台だけを鳴らす。聞こえる所になければ undefined。 */
+  listen(x: number, y: number, z: number): Placed | undefined {
+    const box = this.#nearest(x, y, z);
+    const far = box ? distance(box, x, y, z) : Infinity;
+    const heard = far < BOX_HEARING ? box : undefined;
+    this.player.follow(heard);
+    const audible = heard && this.player.wanted && this.#isPlaying(heard);
+    hushBgm(audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
+    return heard;
+  }
+
+  /** 箱の中には入れない。 */
+  pushOut(x: number, y: number, z: number): { x: number; z: number } {
+    for (const box of this.placed) {
+      const [dx, dz] = [x - box.x, z - box.z];
+      const far = Math.hypot(dx, dz) || 0.001;
+      if (far < LEAST && Math.abs(y - box.y) < 1.6) [x, z] = [box.x + ((dx || 0.001) / far) * LEAST, box.z + (dz / far) * LEAST];
+    }
+    return { x, z };
+  }
+
+  draw(parts: Parts, seconds: number): void {
+    for (const box of this.placed) drawBox(parts, box, this.#isPlaying(box) ? seconds : undefined);
+  }
+
+  #isPlaying({ list }: Box): boolean {
+    return nowPlaying(list, this.#room.now())?.paused === false;
+  }
+
+  #nearest(x: number, y: number, z: number): Placed | undefined {
+    return this.placed.sort((a, b) => distance(a, x, y, z) - distance(b, x, y, z))[0];
+  }
+
+  /** 受け取ったものを、持っているものと合わせる。 */
+  #set(next: Box): void {
+    let box = this.#all.get(next.id);
+    if (box) Object.assign(box, mergeBoxes(box, next));
+    else {
+      if (this.#all.size >= MAX_KEPT) {
+        const old = [...this.#all.values()].find((b) => b.gone);
+        if (!old) return; // 際限なく置かせない。
+        this.#all.delete(old.id);
+      }
+      const placed: Placed = {
+        ...next,
+        change: (list) => {
+          placed.list = list;
+          this.#send(placed);
+        },
+      };
+      this.#all.set(next.id, (box = placed));
+    }
+    if (box.gone) sources.delete(box);
+    else sources.add(box);
+    updatePlayers();
+  }
+
+  #send({ id }: Box, to?: string): void {
+    const { x, y, z, yaw, gone, list } = this.#all.get(id)!;
+    this.#room.send(BOX, { id, x, y, z, yaw, ...(gone && { gone }), list }, { to }).catch(() => {}); // 自分か相手が去った。
+  }
+}
+
+const distance = (box: Box, x: number, y: number, z: number) => Math.hypot(box.x - x, box.y - y, box.z - z);
+
+const WOOD: Vec = [0.62, 0.3, 0.2];
+const CREAM: Vec = [0.98, 0.92, 0.76];
+const GOLD: Vec = [0.95, 0.74, 0.3];
+const INK: Vec = [0.15, 0.12, 0.14];
+const LIGHTS: Vec[] = [[0.98, 0.5, 0.45], [0.98, 0.82, 0.4], [0.5, 0.83, 0.62]];
+/** 筒を、正面に向ける。 */
+const FRONT = Math.PI / 2;
+
+/** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れ、音符が昇る。 */
+function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefined): void {
+  const base = place([x, y, z], [1, 1, 1], yaw);
+  const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0, pitch = 0) =>
+    parts.add(shape, multiply(base, place(at, size, 0, pitch)), color, glow);
+  put("box", [0, 0.06, 0], [1.1, 0.12, 0.7], INK);
+  put("box", [0, 0.56, 0], [1, 0.9, 0.6], WOOD);
+  put("tube", [0, 1.01, 0], [1, 0.6, 1], WOOD, 0, FRONT);
+  // 丸い窓と、虹のような灯り。
+  LIGHTS.forEach((color, i) => {
+    const flow = seconds === undefined ? 0.15 : 0.55 + 0.45 * Math.sin(seconds * 4 - i * 1.4);
+    const size = 0.9 - i * 0.14;
+    put("tube", [0, 1.01, 0.02 * (i + 1)], [size, 0.6, size], color, flow, FRONT);
+  });
+  put("tube", [0, 1.01, 0.08], [0.48, 0.6, 0.48], INK, 0, FRONT);
+  put("tube", [0, 1.01, 0.1], [0.16, 0.6, 0.16], GOLD, 0.3, FRONT);
+  // 曲を選ぶ台と、音の出る格子。
+  put("box", [0, 0.56, 0.36], [0.84, 0.1, 0.16], CREAM, 0.2);
+  for (const at of [-0.27, -0.09, 0.09, 0.27]) put("box", [at, 0.3, 0.31], [0.09, 0.32, 0.04], GOLD, 0.2);
+  if (seconds === undefined) return;
+  for (let i = 0; i < 3; i++) {
+    const up = (seconds * 0.35 + i / 3) % 1;
+    const size = Math.sin(up * Math.PI);
+    const [nx, ny] = [Math.sin(seconds * 1.5 + i * 2.1) * 0.35 + (i - 1) * 0.3, 1.6 + up * 1.1];
+    put("ball", [nx, ny, 0], [0.16 * size, 0.12 * size, 0.1 * size], INK);
+    put("box", [nx + 0.065 * size, ny + 0.16 * size, 0], [0.03 * size, 0.3 * size, 0.03 * size], INK);
+    put("box", [nx + 0.11 * size, ny + 0.28 * size, 0], [0.12 * size, 0.06 * size, 0.03 * size], INK);
+  }
+}

@@ -44,7 +44,7 @@ function groundOf(land: Land): HTMLCanvasElement {
 }
 
 /** 地図を描く。look はカメラの向き、hearing は声が届く距離。 */
-export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[]): void {
+export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[], boxes: { x: number; z: number }[]): void {
   const size = canvas.clientWidth;
   const dots = Math.round(size * devicePixelRatio);
   if (canvas.width !== dots || canvas.height !== dots) canvas.width = canvas.height = dots;
@@ -81,6 +81,8 @@ export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me
   const [x, y] = place(me.x, me.z);
   disc(x, y, hearing * scale, "#ffffff2e", "#fffb");
   if (open) for (const [name, px, pz] of land.places) write(name, ...place(px, pz), "600 12px");
+
+  for (const box of boxes) write("♪", ...place(box.x, box.z), "700 16px");
 
   for (const { pose, name, near } of marks) {
     let [px, py] = place(pose.x, pose.z);

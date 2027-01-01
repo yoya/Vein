@@ -27,7 +27,11 @@
   #stick { position: absolute; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; background: #0002; border: 2px solid #fff8; pointer-events: none; }
   #stick::after { content: ""; position: absolute; inset: 2rem; border-radius: 50%; background: #fffc; transform: translate(var(--x), var(--y)); }
   #panel { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); pointer-events: none; }
-  #panel form, #panel button, #panel input { pointer-events: auto; }
+  #panel form, #panel button, #panel input, #panel select { pointer-events: auto; }
+  #moves { width: 5.2rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: var(--round); background: var(--card); color: inherit; font: inherit; }
+  #box-panel { width: min(22rem, 100%); max-height: 50dvh; overflow: auto; padding: 0.75rem; border-radius: var(--round); background: var(--card); pointer-events: auto; }
+  #box-panel > button { padding: 0.35rem 0.7rem; font-size: 0.9rem; }
+  #box-panel .music { margin-top: 0.6rem; }
   #log { max-width: 24rem; max-height: 8rem; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; }
   #log p { margin: 0.1rem 0; padding: 0.1rem 0.6rem; overflow-wrap: anywhere; border-radius: 0.6rem; background: #0006; color: #fff; font-size: 0.85rem; }
   #tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
@@ -35,7 +39,7 @@
   #near:empty { display: none; }
   #say { display: flex; gap: 0.5rem; }
   #say input { flex: 1; min-width: 0; max-width: 32rem; }
-  @media (max-width: 40rem) { #map:not(.open) { width: 6rem; } #log { max-height: 5rem; } #tools button { padding: 0.35rem 0.7rem; } }
+  @media (max-width: 40rem) { #map:not(.open) { width: 6rem; } #log { max-height: 5rem; } #tools button, #moves { padding: 0.35rem 0.7rem; } }
 </style>
 <header></header>
 <div id="view">
@@ -44,18 +48,23 @@
   <div id="stick" hidden></div>
   <div id="panel">
     <div id="log" role="log"></div>
+    <div id="box-panel" hidden><button id="box-remove">片付ける</button> <button id="box-close">閉じる</button></div>
     <div id="tools">
       <button id="talk" class="main">近くの人と話す</button>
-      <button id="wave">手を振る</button>
-      <button id="dance">踊る</button>
-      <button id="jump">跳ぶ</button>
+      <select id="moves" aria-label="動き">
+        <option value="" hidden>動き</option>
+        <option value="wave">手を振る</option>
+        <option value="dance">踊る・やめる</option>
+        <option value="jump">跳ぶ（スペース）</option>
+      </select>
+      <button id="box" title="目の前にミュージックボックスを置く。近くでは、曲を選ぶ">♪ 置く</button>
       <span id="near" role="status"></span>
     </div>
     <form id="say"><input maxlength="500" autocomplete="off" placeholder="全員に話しかける（Enter）" aria-label="メッセージ"><button class="main">送る</button></form>
   </div>
   <button id="map" aria-label="地図" aria-expanded="false" title="地図（M）">
     <canvas></canvas>
-    <span><i class="me"></i>自分<i class="close"></i>近くの人<i class="far"></i>ほかの人　声は輪の中まで</span>
+    <span><i class="me"></i>自分<i class="close"></i>近くの人<i class="far"></i>ほかの人　声は輪の中まで　♪ ミュージックボックス</span>
   </button>
 </div>
 <script type="module" src="apps/world/world.ts"></script>
