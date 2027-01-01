@@ -32,12 +32,12 @@ export async function startPublic(
   }
 }
 
-async function moderate(hub: Hub, { closedRooms, hiddenRooms, deniedIps }: PublicConfig): Promise<void> {
+async function moderate(hub: Hub, { closedRooms, hiddenRooms, deniedIps, unlimitedIps }: PublicConfig): Promise<void> {
   const ids = async (names: string[]) => new Set(await Promise.all(names.map(publicRoomId)));
-  hub.moderate({ closedRooms: await ids(closedRooms), hiddenRooms: await ids(hiddenRooms), deniedIps });
+  hub.moderate({ closedRooms: await ids(closedRooms), hiddenRooms: await ids(hiddenRooms), deniedIps, unlimitedIps });
 }
 
-/** 荒らしには急いで対処したいので、閉鎖・除外・拒否だけは、起動し直さずに反映する。戻り値を呼ぶと、見るのをやめる。 */
+/** 荒らしには急いで対処したいので、閉鎖・除外・拒否と、上限を外す IP だけは、起動し直さずに反映する。戻り値を呼ぶと、見るのをやめる。 */
 export function watchModeration(file: string, text: string, hub: Hub, interval = CONFIG_CHECK): () => void {
   const timer = setInterval(async () => {
     try {
@@ -45,7 +45,7 @@ export function watchModeration(file: string, text: string, hub: Hub, interval =
       if (next === text) return;
       text = next; // 誤りがあれば、直されるまで 1 回だけ知らせる。
       await moderate(hub, readConfig(next));
-      console.log("supernode: closedRooms・hiddenRooms・deniedIps を反映した（ほかの項目は、起動し直すと変わる）");
+      console.log("supernode: closedRooms・hiddenRooms・deniedIps・unlimitedIps を反映した（ほかの項目は、起動し直すと変わる）");
     } catch (error) {
       console.error(`supernode: 設定を読み直せない。前のものを使い続ける: ${(error as Error).message}`);
     }

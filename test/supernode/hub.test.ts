@@ -364,7 +364,7 @@ test("いつもあるルームは、誰もいなくても一覧の先頭に出�
   await b.send({ type: "leave" });
   assert.deepEqual(await rooms(), ["みんなの広場 0", "人気 1"], "空になったら消えた");
 
-  const rules = { closedRooms: new Set<string>(), hiddenRooms: new Set<string>(), deniedIps: new BlockList() };
+  const rules = { closedRooms: new Set<string>(), hiddenRooms: new Set<string>(), deniedIps: new BlockList(), unlimitedIps: new BlockList() };
   for (const key of ["closedRooms", "hiddenRooms"] as const) {
     env.hub.moderate({ ...rules, [key]: new Set([standing.id]) });
     assert.deepEqual(await rooms(), ["人気 1"], `${key} が効かない`);
@@ -445,6 +445,27 @@ test("参加・離脱・断った理由を、ルームや人を特定できな�
   assert.match(env.lines.at(-1)!, /^count connections=\d+ rooms=0 nodes=0$/);
 });
 
+test("運用者が指定した IP には、IP ごとの上限だけを当てはめない", async () => {
+  const perIp = { connections: 2, joinsPerMinute: 2 };
+  const env = setup({ perIp, publicRooms: { ...PUBLIC_ROOM_LIMITS, roomMembers: 5, perIp: { connections: 1, joinsPerMinute: 1, listed: 1 } } });
+  const rules = { closedRooms: new Set<string>(), hiddenRooms: new Set<string>(), deniedIps: new BlockList(), unlimitedIps: new BlockList() };
+  rules.unlimitedIps.addSubnet("10.1.0.0", 16, "ipv4");
+  rules.unlimitedIps.addSubnet("2001:db8::", 32, "ipv6");
+  env.hub.moderate(rules);
+  for (const ip of ["10.1.2.3", "2001:db8:1:2::3"]) {
+    for (const name of ["A", "B", "C"]) assert.equal(((await enterPublic(env, name + ip, { ip, list: name + ip })).last() as { listed?: boolean }).listed, true);
+  }
+  await enterPublic(env, "D", { ip: "10.2.0.1" });
+  assert.equal(reason((await enterPublic(env, "D", { ip: "10.2.0.1" })).last()), "rate-limited", "範囲の外");
+  for (let i = 0; i < 4; i++) await enterPublic(env, "D", { ip: "10.1.2.3" });
+  assert.equal(reason((await enterPublic(env, "D", { ip: "10.1.2.3" })).last()), "room-full", "人数の上限まで外れた");
+  env.hub.moderate({ ...rules, unlimitedIps: new BlockList() });
+  assert.equal(reason(env.connect("10.1.2.3").last()), "rate-limited", "設定から消しても効いている");
+  rules.deniedIps.addAddress("10.1.2.3");
+  env.hub.moderate(rules);
+  assert.equal(reason(env.connect("10.1.2.3").last()), "banned", "拒否より優先された");
+});
+
 const PER_IP = { connections: 100, joinsPerMinute: 100 };
 const ownerOf = (c: { got: ServerMessage[] }) =>
   c.got.reduce<string | undefined>((o, m) => (m.type === "welcome" ? m.owner : m.type === "owner" ? m.nodeId : o), undefined);
@@ -518,7 +539,7 @@ test("運用者が、動かしたままルームを閉鎖し、一覧から外�
   const deniedIps = new BlockList();
   deniedIps.addSubnet("10.0.1.0", 24, "ipv4");
   deniedIps.addSubnet("2001:db8::", 32, "ipv6");
-  env.hub.moderate({ closedRooms: new Set([a.roomId]), hiddenRooms: new Set([b.roomId]), deniedIps });
+  env.hub.moderate({ closedRooms: new Set([a.roomId]), hiddenRooms: new Set([b.roomId]), deniedIps, unlimitedIps: new BlockList() });
   assert.equal(reason(a.last()), "closed");
   assert.equal(b.state.closed, false);
   for (const x of [c, secret, v6]) assert.equal(reason(x.last()), "banned");
@@ -527,7 +548,7 @@ test("運用者が、動かしたままルームを閉鎖し、一覧から外�
   assert.deepEqual((await list(env)).rooms, []);
   assert.equal(env.hub.roomCount, 1);
 
-  env.hub.moderate({ closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList() });
+  env.hub.moderate({ closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList(), unlimitedIps: new BlockList() });
   assert.deepEqual((await list(env)).rooms.map((r) => r.name), ["B"]);
   assert.equal((await enterPublic(env, "A", { ip: "10.0.1.1" })).last().type, "welcome");
 });

@@ -34,6 +34,8 @@ export interface PublicConfig {
   hiddenRooms: string[];
   /** 接続を断る IP アドレス。 */
   deniedIps: BlockList;
+  /** IP ごとの上限を当てはめない IP アドレス。 */
+  unlimitedIps: BlockList;
 }
 
 export class ConfigError extends Error {}
@@ -41,7 +43,7 @@ export class ConfigError extends Error {}
 /** 番号を書かなかったときのポート。443 は別の Web サーバーが使っていることが多いので避ける。 */
 export const DEFAULT_PORT = 4848;
 
-const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList", "closedRooms", "hiddenRooms", "deniedIps"];
+const KEYS = ["url", "publicIp", "host", "port", "turnName", "turnBind", "turnPort", "tls", "proxies", "nodes", "relayMbps", "publicRooms", "publicList", "closedRooms", "hiddenRooms", "deniedIps", "unlimitedIps"];
 
 export function readConfig(text: string): PublicConfig {
   let data: Record<string, unknown>;
@@ -135,10 +137,11 @@ export function readConfig(text: string): PublicConfig {
     closedRooms: names("closedRooms"),
     hiddenRooms: names("hiddenRooms"),
     deniedIps: readIps("deniedIps", data["deniedIps"] ?? []),
+    unlimitedIps: readIps("unlimitedIps", data["unlimitedIps"] ?? []),
   };
 }
 
-function readIps(key: "proxies" | "deniedIps", value: unknown): BlockList {
+function readIps(key: "proxies" | "deniedIps" | "unlimitedIps", value: unknown): BlockList {
   const wrong = () => new ConfigError(key + ' は ["127.0.0.1", "10.0.0.0/24"] のような、IP アドレスの一覧にする');
   if (!Array.isArray(value) || (key === "proxies" && value.length === 0)) throw wrong();
   const list = new BlockList();
@@ -148,7 +151,7 @@ function readIps(key: "proxies" | "deniedIps", value: unknown): BlockList {
     const max = version === 6 ? 128 : 32;
     if (version === 0 || rest.length > 0) throw wrong();
     if (bits === undefined) list.addAddress(ip!, `ipv${version as 4 | 6}`);
-    // /0 は「誰でも元の IP アドレスを名乗れる」か「全員を断る」ことになるので、認めない。
+    // /0 は「誰でも元の IP アドレスを名乗れる」か「全員を断る」「誰にも上限がない」ことになるので、認めない。
     else if (/^\d{1,3}$/.test(bits) && Number(bits) >= 1 && Number(bits) <= max) {
       list.addSubnet(ip!, Number(bits), `ipv${version as 4 | 6}`);
     } else throw wrong();

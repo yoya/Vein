@@ -89,6 +89,8 @@ export interface Moderation {
   /** 一覧から外す public room の roomId。 */
   hiddenRooms: ReadonlySet<string>;
   deniedIps: BlockList;
+  /** IP ごとの上限を当てはめない IP アドレス。人数や中継量の上限は、ほかの人と同じ。 */
+  unlimitedIps: BlockList;
 }
 
 export interface HubOptions {
@@ -155,7 +157,7 @@ export class Hub {
   #unlogged = 0;
   #countedAt: number;
   #lastCount = "";
-  #moderation: Moderation = { closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList() };
+  #moderation: Moderation = { closedRooms: new Set(), hiddenRooms: new Set(), deniedIps: new BlockList(), unlimitedIps: new BlockList() };
 
   constructor(options: HubOptions) {
     this.#options = options;
@@ -202,9 +204,13 @@ export class Hub {
     }
   }
 
-  #isDenied({ connection: { ip } }: Session): boolean {
-    const version = isIP(ip);
-    return version !== 0 && this.#moderation.deniedIps.check(ip, version === 6 ? "ipv6" : "ipv4");
+  #isDenied(session: Session): boolean {
+    return isIn(this.#moderation.deniedIps, session);
+  }
+
+  /** この接続に当てはめる、IP ごとの上限。 */
+  #perIp(session: Session): HubLimits["perIp"] {
+    return isIn(this.#moderation.unlimitedIps, session) ? null : this.#limits.perIp;
   }
 
   open(connection: Connection): Session {
@@ -213,7 +219,7 @@ export class Hub {
       session.fail("banned");
       return session;
     }
-    const { perIp } = this.#limits;
+    const perIp = this.#perIp(session);
     const sameIp = [...this.#sessions].filter((s) => s.limitKey === session.limitKey).length;
     if (perIp && sameIp >= perIp.connections) {
       session.fail("rate-limited", `connections=${sameIp}/${perIp.connections}`);
@@ -314,7 +320,7 @@ export class Hub {
       return session.fail("bad-request");
     }
     session.asked = message.public ? "public" : "private";
-    const { perIp } = this.#limits;
+    const perIp = this.#perIp(session);
     const ip = session.limitKey;
     if (perIp && !this.#joins.take(ip, 1, perIp.joinsPerMinute / 60, this.#now(), perIp.joinsPerMinute)) {
       return session.fail("rate-limited", `joins>${perIp.joinsPerMinute}/min`);
@@ -369,7 +375,7 @@ export class Hub {
     }
     if (!room) {
       const isStanding = roomId === standing?.id;
-      const listed = !isStanding && list !== undefined && publicRooms!.list && this.#canList(ip) ? { name: list, ip } : undefined;
+      const listed = !isStanding && list !== undefined && publicRooms!.list && (!perIp || this.#canList(ip)) ? { name: list, ip } : undefined;
       room = {
         id: roomId,
         number: ++this.#roomNumber,
@@ -462,7 +468,7 @@ export class Hub {
 
   #canList(ip: string): boolean {
     const mine = [...this.#rooms.values()].filter((r) => r.listed?.ip === ip).length;
-    return !this.#limits.perIp || mine < this.#limits.publicRooms!.perIp.listed;
+    return mine < this.#limits.publicRooms!.perIp.listed;
   }
 
   #publicSessions(ip: string): number {
@@ -507,6 +513,11 @@ export class Hub {
     participant.lostAt = this.#now();
     this.#releaseMic(session.room!, participant.member.nodeId);
   }
+}
+
+function isIn(ips: BlockList, { connection: { ip } }: Session): boolean {
+  const version = isIP(ip);
+  return version !== 0 && ips.check(ip, version === 6 ? "ipv6" : "ipv4");
 }
 
 /** private room どうしで資格が同じか、どちらも public room か。 */

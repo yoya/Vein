@@ -61,6 +61,7 @@ test("公開用の設定に少しでもおかしな点があれば、起動し�
     "閉鎖するルームが文字列": { ...TLS, closedRooms: "広場" },
     "使えないルーム名": { ...TLS, hiddenRooms: [""] },
     "全員を拒否": { ...TLS, deniedIps: ["0.0.0.0/0"] },
+    "全員の上限を外す": { ...TLS, unlimitedIps: ["::/0"] },
     "拒否が名前": { ...TLS, deniedIps: ["example.org"] },
     "一覧だけ": { ...TLS, publicList: true },
     "一覧": [],
@@ -194,10 +195,11 @@ test("設定ファイルの閉鎖・除外・拒否は、起動し直さずに�
     await writeFile(file, "{");
     await until(() => errors.mock.callCount() > 0);
     assert.equal(got.length, 0);
-    await writeFile(file, JSON.stringify({ ...TLS, closedRooms: [" 広場 "], hiddenRooms: ["裏"], deniedIps: ["198.51.100.0/24"] }));
+    await writeFile(file, JSON.stringify({ ...TLS, closedRooms: [" 広場 "], hiddenRooms: ["裏"], deniedIps: ["198.51.100.0/24"], unlimitedIps: ["203.0.113.7"] }));
     await until(() => got.length > 0);
     assert.ok(got[0]!.closedRooms.has(await publicRoomId("広場")) && got[0]!.hiddenRooms.has(await publicRoomId("裏")));
     assert.ok(got[0]!.deniedIps.check("198.51.100.7"));
+    assert.ok(got[0]!.unlimitedIps.check("203.0.113.7") && !got[0]!.unlimitedIps.check("198.51.100.7"));
   } finally {
     stop();
     await rm(work, { recursive: true, force: true });
