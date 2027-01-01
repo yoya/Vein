@@ -1,0 +1,409 @@
+// 3D の町を歩いて、近くの人と声で、全員と文字で話す。
+// 全員には粗い位置（毎秒 1 回）、近くの人には細かい位置（毎秒 10 回）と声を送る。誰が近いかは、自分で決める。
+
+import { enterRoom, explain } from "../common/enter.ts";
+import type { Member } from "../../src/client/index.ts";
+import { Avatar, isPose, turn } from "./avatar.ts";
+import type { Pose } from "./avatar.ts";
+import { Painter, Parts } from "./draw.ts";
+import type { Vec } from "./draw.ts";
+import { RADIUS, floorAt, isInside, pushOut, town } from "./town.ts";
+
+const POSE = "org.example.world.pose";
+/** setNear で選べる人数。 */
+const MAX_NEAR = 8;
+/** 声が届く距離。これより少し遠くから、近くの人として繋いでおく。 */
+const HEARING = 20;
+const NEAR = 25;
+const WALK = 5;
+const RUN = 9;
+const GRAVITY = 20;
+/** この間、様子が届かない人は消す。ブロックした人も、届かなくなるので消える。 */
+const LOST = 10_000;
+const BUBBLE = 8000;
+const SKY: Vec = [0.72, 0.87, 0.93];
+
+const get = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const view = get("#view");
+const scene = get<HTMLCanvasElement>("#scene");
+const talk = get<HTMLButtonElement>("#talk");
+const hue = get<HTMLInputElement>("#hue");
+const log = get("#log");
+
+const room = await enterRoom("org.example.world", { [POSE]: { version: 1, check: isPose } });
+
+let painter: Painter | undefined;
+try {
+  painter = new Painter(scene, SKY);
+  painter.setFixed(town);
+} catch (error) {
+  console.error(error);
+  write("このブラウザでは、3D を表示できません（WebGL2 が要ります）。文字と声は使えます");
+}
+
+// ---- 人 ----
+
+interface Person {
+  member: Member | undefined;
+  avatar: Avatar;
+  label: HTMLElement;
+  /** 吹き出しを消す時刻。 */
+  quietAt: number;
+}
+const people = new Map<string, Person>();
+
+function addPerson(member: Member | undefined, pose: Pose): Person {
+  const label = document.createElement("div");
+  label.append(document.createElement("p"), document.createElement("b"));
+  get("#labels").append(label);
+  const person = { member, avatar: new Avatar(pose), label, quietAt: 0 };
+  label.lastElementChild!.textContent = member ? member.name || "名前不明" : "";
+  return person;
+}
+
+const start = Math.random() * Math.PI * 2;
+const me = addPerson(undefined, {
+  x: Math.sin(start) * 7, y: 0, z: Math.cos(start) * 7, yaw: start,
+  hue: Number(localStorage.getItem("hue") ?? Math.floor(Math.random() * 360)), act: "",
+});
+const mine = me.avatar;
+
+room.on("value", ({ from, type, data }) => {
+  if (type !== POSE) return;
+  const person = people.get(from.nodeId);
+  if (person) person.avatar.moveTo(data);
+  else people.set(from.nodeId, addPerson(from, data));
+});
+room.on("member-rename", ({ member }) => {
+  const person = people.get(member.nodeId);
+  if (person) person.label.lastElementChild!.textContent = member.name;
+});
+room.on("member-leave", ({ nodeId }) => remove(nodeId));
+function remove(nodeId: string): void {
+  people.get(nodeId)?.label.remove();
+  people.delete(nodeId);
+}
+
+// ---- 位置を送る ----
+
+const round = (value: number) => Math.round(value * 100) / 100;
+let sent = "";
+function publish(scope: "all" | "near"): void {
+  const { x, y, z, yaw, hue, act } = mine.pose;
+  const pose = { x: round(x), y: round(y), z: round(z), yaw: round(yaw), hue, act };
+  const text = JSON.stringify(pose);
+  if (scope === "near" && text === sent) return;
+  if (scope === "near") sent = text;
+  room.publish(POSE, pose, { scope });
+}
+const sendAll = setInterval(() => publish("all"), 1000);
+const sendNear = setInterval(() => publish("near"), 100);
+publish("all");
+
+/** 近い人を選ぶ。境目で入れ替わり続けないよう、今の相手を少し優先する。 */
+let near: string[] = [];
+function chooseNear(): void {
+  for (const [nodeId, { avatar }] of people) if (performance.now() - avatar.heardAt > LOST) remove(nodeId);
+  const distance = ({ avatar: { pose } }: Person) => Math.hypot(pose.x - mine.pose.x, pose.z - mine.pose.z);
+  const next = [...people]
+    .map(([nodeId, person]) => ({ nodeId, far: distance(person) * (near.includes(nodeId) ? 0.8 : 1) }))
+    .filter(({ far }) => far < NEAR)
+    .sort((a, b) => a.far - b.far)
+    .slice(0, MAX_NEAR)
+    .map(({ nodeId }) => nodeId);
+  if (next.length !== near.length || next.some((id) => !near.includes(id))) {
+    near = next;
+    room.setNear(near);
+    sent = ""; // 新しく近づいた人に、すぐ送る。
+  }
+  get("#near").textContent = near.length > 0 ? `近くに ${near.length} 人` : "近くに誰もいません";
+}
+const choosing = setInterval(chooseNear, 500);
+chooseNear();
+
+room.on("closed", () => {
+  for (const timer of [sendAll, sendNear, choosing]) clearInterval(timer);
+  for (const nodeId of people.keys()) remove(nodeId);
+  get("#panel").remove();
+});
+
+// ---- 声 ----
+
+talk.onclick = async () => {
+  try {
+    if (room.mic.on) room.mic.release();
+    else await room.mic.request({ scope: "near" });
+  } catch (error) {
+    write(explain(error));
+  }
+};
+room.on("mic", ({ on }) => (talk.textContent = on ? "話すのをやめる" : "近くの人と話す"));
+
+const audio = new AudioContext();
+// ブラウザは、利用者が触れるまで音を出させない。iPhone では、電話などの後にも止まる。
+for (const event of ["click", "touchend", "keydown"]) document.addEventListener(event, () => audio.resume().catch(() => {}));
+
+interface Voice {
+  source: MediaStreamAudioSourceNode;
+  place: PannerNode;
+  meter: AnalyserNode;
+  element: HTMLAudioElement;
+}
+const voices = new Map<string, Voice>();
+
+room.on("audio", ({ from: { nodeId }, stream }) => {
+  hush(nodeId);
+  // 聞く側を原点に固定し、相手を自分から見た位置に置く。AudioListener の位置は、使えないブラウザがあるため。
+  const place = new PannerNode(audio, { panningModel: "HRTF", distanceModel: "linear", refDistance: 2, maxDistance: HEARING, positionZ: -1 });
+  const meter = new AnalyserNode(audio, { fftSize: 512 });
+  const source = audio.createMediaStreamSource(stream);
+  source.connect(place).connect(audio.destination);
+  source.connect(meter);
+  // Chrome は、audio 要素にも繋がないと、相手の音声を AudioContext に流さない。
+  voices.set(nodeId, { source, place, meter, element: Object.assign(new Audio(), { srcObject: stream, muted: true }) });
+});
+room.on("speakers", (speakers) => {
+  for (const nodeId of voices.keys()) if (!speakers.some((s) => s.nodeId === nodeId)) hush(nodeId);
+});
+function hush(nodeId: string): void {
+  const voice = voices.get(nodeId);
+  voice?.source.disconnect();
+  voice?.place.disconnect();
+  voices.delete(nodeId);
+}
+
+const sound = new Float32Array(512);
+/** 声を、話す人のいる方向と距離から聞こえるようにする。町にいない人（別のアプリから話す人）の声は、すぐ前から聞こえる。 */
+function placeVoices(): void {
+  for (const [nodeId, { avatar, label }] of people) {
+    const voice = voices.get(nodeId);
+    label.classList.toggle("talking", !!voice);
+    if (!voice) {
+      avatar.loud = 0;
+      continue;
+    }
+    voice.meter.getFloatTimeDomainData(sound);
+    avatar.loud = Math.min(1, Math.sqrt(sound.reduce((sum, v) => sum + v * v, 0) / sound.length) * 8);
+    const [dx, dz] = [avatar.pose.x - mine.pose.x, avatar.pose.z - mine.pose.z];
+    const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
+    const { positionX, positionY, positionZ } = voice.place;
+    for (const [param, value] of [[positionX, dx * c - dz * s], [positionY, avatar.pose.y - mine.pose.y], [positionZ, dx * s + dz * c]] as const) {
+      param.setTargetAtTime(value, audio.currentTime, 0.05); // 急に動かすと、雑音になる。
+    }
+  }
+}
+
+// ---- 文字 ----
+
+function write(text: string): void {
+  log.append(Object.assign(document.createElement("p"), { textContent: text }));
+  while (log.children.length > 30) log.firstElementChild!.remove();
+}
+function say(person: Person | undefined, text: string): void {
+  if (!person) return;
+  person.label.firstElementChild!.textContent = text.length > 120 ? `${text.slice(0, 120)}…` : text;
+  person.quietAt = performance.now() + BUBBLE;
+}
+room.on("message", ({ from, type, data, past }) => {
+  if (type !== "vein.text") return;
+  write(`${from.name || "名前不明"}: ${data.text}`);
+  if (!past) say(people.get(from.nodeId), data.text);
+});
+room.on("file", ({ from, name }) => write(`${from.name || "名前不明"} が ${name} を送りました（チャットで開けます）`));
+get<HTMLFormElement>("#say").onsubmit = async (event) => {
+  event.preventDefault();
+  const input = get<HTMLInputElement>("#say input");
+  const text = input.value.trim();
+  input.value = "";
+  scene.focus(); // すぐに歩けるように。
+  if (!text) return;
+  say(me, text);
+  write(`自分: ${text}`);
+  try {
+    await room.send("vein.text", { text });
+  } catch (error) {
+    write(`送れませんでした: ${explain(error)}`);
+  }
+};
+
+// ---- 操作 ----
+
+const look = { yaw: start, pitch: 0.35, far: 7 };
+const keys = new Set<string>();
+/** 画面の棒の傾き。右と手前が正。 */
+const stick = { x: 0, y: 0 };
+let rising = 0;
+
+const KEYS: Record<string, string> = {
+  KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
+  ShiftLeft: "run", ShiftRight: "run",
+};
+addEventListener("keydown", (event) => {
+  const { target, code, ctrlKey, metaKey, altKey } = event;
+  const typing = target instanceof HTMLInputElement && target.type !== "range";
+  if (code === "Escape" && typing) scene.focus();
+  // ボタンや入力欄を使っている間は、歩かない。
+  if (ctrlKey || metaKey || altKey || (target !== scene && target !== document.body)) return;
+  if (KEYS[code]) keys.add(KEYS[code]!);
+  else if (code === "Space") jump();
+  else if (code === "Enter") get("#say input").focus();
+  else return;
+  event.preventDefault();
+});
+addEventListener("keyup", ({ code }) => keys.delete(KEYS[code]!));
+addEventListener("blur", () => keys.clear());
+scene.onblur = () => keys.clear();
+
+function jump(): void {
+  const { x, y, z } = mine.pose;
+  if (y - floorAt(x, y, z) < 0.01) rising = 7;
+}
+function act(name: Pose["act"]): void {
+  mine.pose = { ...mine.pose, act: mine.pose.act === name ? "" : name };
+  waveUntil = performance.now() + 2500;
+}
+let waveUntil = 0;
+get("#jump").onclick = jump;
+get("#wave").onclick = () => act("wave");
+get("#dance").onclick = () => act("dance");
+hue.value = String(mine.pose.hue);
+hue.oninput = () => {
+  mine.pose = { ...mine.pose, hue: Number(hue.value) };
+  localStorage.setItem("hue", hue.value);
+};
+
+/** 触れている指かマウスの、始めの場所と今の場所。 */
+const pointers = new Map<number, { walks: boolean; x0: number; y0: number; x: number; y: number }>();
+const STICK = 50;
+const pad = get("#stick");
+scene.onpointerdown = ({ pointerId, pointerType, offsetX: x, offsetY: y }) => {
+  scene.focus();
+  scene.setPointerCapture(pointerId);
+  // 指なら、画面の左半分は歩く棒、右半分は見回す。
+  const walks = pointerType === "touch" && x < scene.clientWidth / 2 && ![...pointers.values()].some((p) => p.walks);
+  pointers.set(pointerId, { walks, x0: x, y0: y, x, y });
+  if (walks) {
+    pad.hidden = false;
+    pad.style.cssText = `left: ${x}px; top: ${y}px; --x: 0px; --y: 0px`;
+  }
+};
+scene.onpointermove = ({ pointerId, offsetX: x, offsetY: y }) => {
+  const pointer = pointers.get(pointerId);
+  if (!pointer) return;
+  if (pointer.walks) {
+    const [dx, dy] = [x - pointer.x0, y - pointer.y0];
+    const scale = 1 / Math.max(STICK, Math.hypot(dx, dy));
+    Object.assign(stick, { x: dx * scale, y: dy * scale });
+    pad.style.setProperty("--x", `${stick.x * STICK}px`);
+    pad.style.setProperty("--y", `${stick.y * STICK}px`);
+  } else {
+    look.yaw -= (x - pointer.x) * 0.006;
+    look.pitch = Math.min(1.3, Math.max(-0.25, look.pitch + (y - pointer.y) * 0.005));
+  }
+  Object.assign(pointer, { x, y });
+};
+scene.onpointerup = scene.onpointercancel = ({ pointerId }) => {
+  if (pointers.get(pointerId)?.walks) {
+    Object.assign(stick, { x: 0, y: 0 });
+    pad.hidden = true;
+  }
+  pointers.delete(pointerId);
+};
+scene.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  look.far = Math.min(16, Math.max(2.5, look.far * Math.exp(event.deltaY * 0.001)));
+}, { passive: false });
+
+/** 自分を動かす。向きは、カメラから見た向き。 */
+function walk(seconds: number): void {
+  const right = Number(keys.has("right")) - Number(keys.has("left")) + stick.x;
+  const back = Number(keys.has("down")) - Number(keys.has("up")) + stick.y;
+  const tilt = Math.hypot(right, back);
+  let { x, y, z, yaw, act } = mine.pose;
+  if (act === "wave" && performance.now() > waveUntil) act = "";
+  if (tilt > 0.1) {
+    const speed = ((keys.has("run") ? RUN : WALK) * Math.min(1, tilt) * seconds) / tilt;
+    const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
+    const [dx, dz] = [right * c + back * s, back * c - right * s];
+    ({ x, z } = pushOut(x + dx * speed, y, z + dz * speed));
+    yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
+    if (act === "dance") act = "";
+  }
+  const floor = floorAt(x, y, z);
+  rising -= GRAVITY * seconds;
+  y += rising * seconds;
+  if (y <= floor) {
+    // 段差は、滑らかに上る。
+    y = floor - y > 0.05 && rising <= 0 && floor > mine.pose.y ? Math.min(floor, mine.pose.y + seconds * 4) : floor;
+    rising = 0;
+  }
+  mine.show({ ...mine.pose, x, y, z, yaw, act }, seconds);
+}
+
+// ---- 描く ----
+
+const parts = new Parts();
+function draw(time: number): void {
+  const { x, y, z } = mine.pose;
+  const target: Vec = [x, y + 1.6, z];
+  const at = (far: number): Vec => [
+    x + Math.sin(look.yaw) * Math.cos(look.pitch) * far, y + 1.6 + Math.sin(look.pitch) * far, z + Math.cos(look.yaw) * Math.cos(look.pitch) * far,
+  ];
+  let far = 1;
+  while (far < look.far && !isInside(...at(far + 0.3))) far += 0.3;
+  parts.clear();
+  for (const { avatar } of [me, ...people.values()]) avatar.draw(parts, time / 1000);
+  const eye = at(Math.min(far, look.far));
+  painter!.draw({ eye, target }, parts);
+
+  for (const person of [me, ...people.values()]) {
+    const { pose } = person.avatar;
+    const far = Math.hypot(pose.x - eye[0], pose.z - eye[2]);
+    const point = far < 45 ? painter!.project([pose.x, pose.y + 2, pose.z]) : undefined;
+    person.label.hidden = !point;
+    if (!point) continue;
+    const scale = Math.max(0.55, Math.min(1, 12 / far));
+    person.label.style.transform = `translate(${point.x * view.clientWidth}px, ${point.y * view.clientHeight}px) translateY(-100%) scale(${scale})`;
+  }
+}
+
+const map = get<HTMLCanvasElement>("#map").getContext("2d")!;
+function drawMap(): void {
+  const size = map.canvas.width;
+  const dot = ({ x, z }: Pose, color: string, r: number) => {
+    map.fillStyle = color;
+    map.beginPath();
+    map.arc(size / 2 + (x / RADIUS) * (size / 2 - 6), size / 2 + (z / RADIUS) * (size / 2 - 6), r, 0, Math.PI * 2);
+    map.fill();
+  };
+  map.clearRect(0, 0, size, size);
+  const center = { ...mine.pose, x: 0, z: 0 };
+  dot(center, "#0006", size / 2 - 6);
+  dot(center, "#fff3", (17 / RADIUS) * (size / 2 - 6));
+  for (const [nodeId, { avatar }] of people) dot(avatar.pose, near.includes(nodeId) ? "#7bd9ae" : "#fff", 6);
+  dot(mine.pose, "#ffd43b", 8);
+}
+
+let before = performance.now();
+function frame(time: number): void {
+  requestAnimationFrame(frame);
+  const seconds = Math.min(0.1, Math.max(0, (time - before) / 1000));
+  before = time;
+  walk(seconds);
+  for (const { avatar } of people.values()) avatar.step(seconds);
+  placeVoices();
+  for (const person of [me, ...people.values()]) {
+    if (person.quietAt && performance.now() > person.quietAt) {
+      person.label.firstElementChild!.textContent = "";
+      person.quietAt = 0;
+    }
+  }
+  // 左の欄で別のルームを見ている間は、描かない。
+  const frameElement = window.frameElement;
+  const covered = window.name === "vein-room" ? !frameElement?.classList.contains("shown") : document.querySelector("iframe.shown");
+  if (covered) return;
+  if (painter) draw(time);
+  drawMap();
+}
+scene.focus();
+requestAnimationFrame(frame);

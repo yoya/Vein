@@ -276,7 +276,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   };
   // 別のアプリからも、同じルームに入れる。
   const others = document.createElement("nav");
-  for (const [label, page] of [["チャット", ""], ["声", "voice"], ["白板", "board"]] as const) {
+  for (const [label, page] of [["チャット", ""], ["声", "voice"], ["白板", "board"], ["3D", "world"]] as const) {
     if (location.pathname.endsWith(`/${page}`)) continue;
     const href = `./${page}${location.hash}`;
     others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");

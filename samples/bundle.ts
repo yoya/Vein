@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice", "samples/board", "samples/device"];
+const FOLDERS = ["src/client", "src/protocol", "samples/common", "samples/chat", "samples/voice", "samples/board", "samples/world", "samples/device"];
 const LOCAL = '"ws://127.0.0.1:4848/"';
 
 /** 画面の URL と、samples/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
-export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/device": "device" };
+export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/world": "world", "/device": "device" };
 
 /** 前の URL（/chat や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
 export function movedTo(url: string): string | undefined {

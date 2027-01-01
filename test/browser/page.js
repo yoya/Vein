@@ -350,7 +350,7 @@ const tests = {
     check(!chat.text("#log").includes("sheet") && chat.find("#compose"), "チャットが、知らない種類で乱れた");
     check(a.find("body").scrollWidth <= 400, "横にはみ出した");
     const link = [...a.frame.contentDocument.querySelectorAll("nav a")].map((l) => l.href);
-    check(link.length === 2 && link.every((l) => l.endsWith(hash)), "ほかのアプリへのリンクが違う");
+    check(link.length === 3 && link.every((l) => l.endsWith(hash)), "ほかのアプリへのリンクが違う");
     for (const f of [a, b, c, chat]) f.frame.remove();
   },
 
@@ -712,6 +712,55 @@ const tests = {
     check(b.find("#people input").value === "0", "音量が戻った");
     check(b.find("body").scrollWidth <= 400, "横にはみ出した");
     for (const c of [a, b]) c.frame.remove();
+  },
+
+  async "サンプルの 3D：歩くと相手に伝わり、近づくと声が聞こえ、文字が吹き出しに出る"() {
+    const TYPE = "org.example.world.pose";
+    const pose = (x, z) => ({ x, y: 0, z, yaw: 0, hue: 10, act: "" });
+    const types = { [TYPE]: { version: 1, check: (p) => typeof p?.x === "number" } };
+    const { rooms: [b, far], invite } = await openRooms(["Bob", "Far"], types);
+    const at = { b: pose(0, 40), far: pose(0, -50) };
+    const sending = setInterval(() => (b.publish(TYPE, at.b), far.publish(TYPE, at.far)), 200);
+    const a = await openFrame(`/world?name=Alice${invite.slice(invite.indexOf("#"))}`);
+    await until("名前の欄が出る", () => a.find("dialog[open]"));
+    await enter(a);
+    const names = () => [...a.frame.contentDocument.querySelectorAll("#labels b")].map((e) => e.textContent).join();
+    await until("人が現れる", () => /Bob/.test(names()) && /Far/.test(names()));
+    check(a.text("#near") === "近くに誰もいません", `遠い人を選んだ: ${a.text("#near")}`);
+    const last = () => b.got("value").filter((v) => v.type === TYPE).at(-1)?.data;
+    await until("位置が届く", last);
+    const before = last();
+    const press = (type, code) => a.find("#scene").dispatchEvent(new a.page.KeyboardEvent(type, { code, bubbles: true }));
+    press("keydown", "KeyS");
+    await until("歩くと相手に伝わる", () => Math.hypot(last().x - before.x, last().z - before.z) > 2);
+    press("keyup", "KeyS");
+
+    const { x, z } = last();
+    at.b = pose(x * 1.1, z * 1.1);
+    await until("近づいた人だけを選ぶ", () => a.text("#near") === "近くに 1 人");
+    b.setNear(b.members.filter((m) => m.name === "Alice").map((m) => m.nodeId));
+    hearAll(b);
+    hearAll(far);
+    fakeMicrophone(a, async () => new MediaStream([tone(600).track]));
+    a.find("#talk").click();
+    await until("近くの人に声が届く", () => b.ears.Alice?.hears(600) && a.text("#talk") === "話すのをやめる");
+    await b.mic.request({ track: tone(1500).track, scope: "near" });
+    await until("話している人が分かる", () => a.find("#labels .talking b")?.textContent === "Bob");
+    check(far.speaking === "", "遠くの人に声が届いた");
+
+    await b.send("vein.text", { text: "こんにちは" });
+    await until("吹き出しと記録に出る", () => a.find("#labels .talking p")?.textContent === "こんにちは" && a.text("#log").includes("Bob: こんにちは"));
+    a.find("#say input").value = "やあ";
+    a.find("#say button").click();
+    await until("文字を送れる", () => far.got("message").some((m) => m.data.text === "やあ"));
+    a.find("#dance").click();
+    await until("踊りが伝わる", () => last().act === "dance");
+    far.leave();
+    await until("去った人が消える", () => !/Far/.test(names()));
+    check(a.find("body").scrollWidth <= 400, "横にはみ出した");
+    clearInterval(sending);
+    a.frame.remove();
+    b.leave();
   },
 
   async "サンプルのチャット：招待で入り、文字と画像を送り、ブロックし、読み込み直しても戻れる"() {
@@ -1207,6 +1256,12 @@ const tests = {
     voice.find("#talk").click();
     await until("マイクを使える", () => voice.text("#talk") === "止める");
     voice.frame.remove();
+    const world = await openFrame("/built/world?name=Dan" + a.page.location.hash);
+    await until("3D も開ける", () => world.find("dialog[open]"));
+    await enter(world);
+    await until("3D を描ける", () => world.find("#scene").width !== 300 && world.text("#near") !== "");
+    check(!world.text("#log").includes("表示できません"), world.text("#log"));
+    world.frame.remove();
     a.find("[name=text]").value = "公開";
     a.find("#compose").requestSubmit();
     await until("届く", () => b.text("#log").includes("公開"));

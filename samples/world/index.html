@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<title>Vein ワールド</title>
+<link rel="stylesheet" href="samples/common/common.css">
+<style>
+  body { max-width: none; overflow: hidden; }
+  #view { position: relative; flex: 1; min-height: 0; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  #scene { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline-offset: -3px; }
+  #labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  #labels > div { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; width: 14rem; margin-left: -7rem; }
+  #labels b { max-width: 100%; padding: 0 0.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 1rem; background: #0007; color: #fff; font-size: 0.8rem; }
+  #labels .talking b { background: var(--accent); color: var(--on-accent); }
+  #labels p { margin: 0 0 0.3rem; padding: 0.4rem 0.8rem; max-height: 6.5rem; overflow: hidden; overflow-wrap: anywhere; border-radius: var(--round); background: var(--card); box-shadow: 0 0.2rem 0.6rem #0003; font-size: 0.9rem; }
+  #labels p:empty, #labels b:empty { display: none; }
+  #map { position: absolute; top: 0.5rem; right: 0.5rem; width: 7rem; height: 7rem; pointer-events: none; }
+  #stick { position: absolute; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; background: #0002; border: 2px solid #fff8; pointer-events: none; }
+  #stick::after { content: ""; position: absolute; inset: 2rem; border-radius: 50%; background: #fffc; transform: translate(var(--x), var(--y)); }
+  #panel { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); pointer-events: none; }
+  #panel form, #panel button, #panel input { pointer-events: auto; }
+  #log { max-width: 24rem; max-height: 8rem; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; }
+  #log p { margin: 0.1rem 0; padding: 0.1rem 0.6rem; overflow-wrap: anywhere; border-radius: 0.6rem; background: #0006; color: #fff; font-size: 0.85rem; }
+  #tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  #tools label { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.8rem; pointer-events: auto; border: 1px solid var(--line); border-radius: var(--round); background: var(--card); }
+  #tools input { width: 5rem; }
+  #near { padding: 0.1rem 0.6rem; border-radius: 0.6rem; background: #0006; color: #fff; font-size: 0.85rem; }
+  #near:empty { display: none; }
+  #say { display: flex; gap: 0.5rem; }
+  #say input { flex: 1; min-width: 0; max-width: 32rem; }
+  @media (max-width: 40rem) { #map { width: 5rem; height: 5rem; } #log { max-height: 5rem; } #tools button, #tools label { padding: 0.35rem 0.7rem; } }
+</style>
+<header></header>
+<div id="view">
+  <canvas id="scene" tabindex="0" aria-label="3D の町。矢印キーか WASD で歩き、ドラッグで見回す"></canvas>
+  <div id="labels"></div>
+  <canvas id="map" width="224" height="224" aria-label="地図"></canvas>
+  <div id="stick" hidden></div>
+  <div id="panel">
+    <div id="log" role="log"></div>
+    <div id="tools">
+      <button id="talk" class="main">近くの人と話す</button>
+      <button id="wave">手を振る</button>
+      <button id="dance">踊る</button>
+      <button id="jump">跳ぶ</button>
+      <label>服の色 <input id="hue" type="range" min="0" max="359"></label>
+      <span id="near" role="status"></span>
+    </div>
+    <form id="say"><input maxlength="500" autocomplete="off" placeholder="全員に話しかける（Enter）" aria-label="メッセージ"><button class="main">送る</button></form>
+  </div>
+</div>
+<script type="module" src="samples/world/world.ts"></script>
+</html>
