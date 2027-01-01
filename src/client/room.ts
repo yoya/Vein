@@ -16,6 +16,7 @@ import {
   readManifest,
 } from "../protocol/file.ts";
 import type { Manifest } from "../protocol/file.ts";
+import { readIcon } from "../protocol/icon.ts";
 import { createIdentity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
 import type { Invite } from "../protocol/invite.ts";
@@ -24,7 +25,7 @@ import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPri
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
-import { makePreview } from "./preview.ts";
+import { makeIcon, makePreview } from "./preview.ts";
 import { RelayVoice } from "./relay-voice.ts";
 import { Voice } from "./voice.ts";
 import type { MicState } from "./voice.ts";
@@ -40,6 +41,8 @@ const ROOM_NAME_DELAY = 1000;
 const MAX_ROOM_NAME_COUNT = 1_000_000_000;
 const MAX_TEXT_BYTES = 8 * 1024;
 const MAX_LISTED_TYPES = 64;
+/** 作り直さずに使い回すアイコンの数。 */
+const MAX_ICONS = 300;
 const FILE_TYPE = "vein.file";
 /** 自分が前に送ったファイルを消す。中身は {seq}。 */
 const REMOVE_TYPE = "vein.remove";
@@ -51,6 +54,11 @@ export interface Profile {
   name: string;
   /** アプリの名前。例 org.example.chat */
   app: string;
+  /**
+   * 名前に添える画像。全員に見える。渡すときはどんな大きさでもよく、64×64 までの JPEG に縮めて送る。
+   * Member では、縮めたもの。本人が選んだだけなので、同じ画像でも同じ人とは限らない。
+   */
+  icon?: Blob;
 }
 
 export interface Member extends Profile {
@@ -145,6 +153,8 @@ export interface RoomEvents {
   "member-leave": Member;
   /** 誰かが名前を変えた。member は、もう新しい名前になっている。 */
   "member-rename": { member: Member; oldName: string };
+  /** 誰かがアイコンを付けたか、変えたか、外した。入った人のアイコンは、member-join で渡される。 */
+  "member-icon": Member;
   /** ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる。 */
   "room-rename": { name: string };
   /** send で送られたもの。direct は、自分だけに宛てられたもの。 */
@@ -262,11 +272,14 @@ export class Room {
   #left = false;
   #voice!: Voice;
   #myName = "";
+  #myIcon: Bytes | undefined;
+  /** 届いたアイコン。同じものには、同じ Blob を渡す。 */
+  readonly #icons = new Map<string, Blob>();
   #roomId = "";
   #person: string | undefined;
   #roomName: RoomName | undefined;
   #roomNameTimer: ReturnType<typeof setTimeout> | undefined;
-  /** 今の自分の名前とルーム名で、紹介を作り直す。 */
+  /** 今の自分の名前とアイコンとルーム名で、紹介を作り直す。 */
   #introduce!: () => Promise<void>;
   /** アプリに渡した音声。 */
   #heard = new Map<string, MediaStream>();
@@ -353,6 +366,19 @@ export class Room {
   async setName(name: string): Promise<void> {
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
     this.#myName = checkName(name);
+    await this.#introduce();
+  }
+
+  /** 自分のアイコン。縮めた後のもの。付けていなければ undefined。 */
+  get icon(): Blob | undefined {
+    return this.#myIcon && toJpeg(this.#myIcon);
+  }
+
+  /** 自分のアイコンを変える。undefined なら外す。ほかの人には member-icon で伝わる。 */
+  async setIcon(image: Blob | undefined): Promise<void> {
+    const icon = await checkIcon(image);
+    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#myIcon = icon;
     await this.#introduce();
   }
 
@@ -494,6 +520,7 @@ export class Room {
 
   async #start(invite: Invite, { profile, person, roomName, relayOnly, forward }: JoinOptions, list: boolean): Promise<void> {
     this.#myName = checkName(profile.name);
+    this.#myIcon = await checkIcon(profile.icon);
     // 誰かが setRoomName で付けた名前には、必ず負ける。
     if (invite.kind === "public") this.#roomName = { name: invite.roomName, n: 0 };
     else if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };
@@ -554,7 +581,7 @@ export class Room {
         type: "vein.profile",
         typeVersion: 1,
         format: Format.Json,
-        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, person: proof, ...(invite.kind === "private" && { room: this.#roomName }) })),
+        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, person: proof, icon: this.#myIcon && toBase64Url(this.#myIcon), ...(invite.kind === "private" && { room: this.#roomName }) })),
       });
     await this.#introduce();
     this.#mesh = await Mesh.join({
@@ -689,7 +716,7 @@ export class Room {
     const entry = this.#entries.get(nodeId);
     const member = entry?.announced
       ? entry.member
-      : { nodeId, name: "", app: "", types: [], ...(profile && readProfile(profile)) };
+      : { nodeId, name: "", app: "", types: [], ...(profile && { ...readProfile(profile), icon: this.#readIcon(profile) }) };
     this.#showMessage(publicId(nodeId, envelope.seq), member, envelope, { ...arrival, direct: false });
   }
 
@@ -735,7 +762,7 @@ export class Room {
       mime,
       size,
       isImage,
-      preview: preview === undefined ? undefined : new Blob([fromBase64Url(preview)!], { type: "image/jpeg" }),
+      preview: preview === undefined ? undefined : toJpeg(fromBase64Url(preview)!),
       at,
       past,
       blob: ({ onProgress, onlySender } = {}) => {
@@ -765,10 +792,25 @@ export class Room {
       clearTimeout(this.#roomNameTimer);
       this.#roomNameTimer = setTimeout(() => void this.#introduce(), ROOM_NAME_DELAY * (1 + Math.random() * 2));
     }
-    const oldName = entry.member.name;
-    Object.assign(entry.member, profile);
-    if (!entry.announced) this.#announce(nodeId);
-    else if (profile.name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
+    const { name: oldName, icon: oldIcon } = entry.member;
+    const icon = this.#readIcon(content);
+    Object.assign(entry.member, profile, { icon });
+    if (!entry.announced) return this.#announce(nodeId);
+    if (profile.name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
+    if (icon !== oldIcon) this.#emit("member-icon", entry.member);
+  }
+
+  /** 紹介に載っているアイコン。ないか、正しくなければ undefined。 */
+  #readIcon(content: Content): Blob | undefined {
+    const { icon } = (decode(content) ?? {}) as { icon?: unknown };
+    const bytes = readIcon(icon);
+    if (!bytes) return undefined;
+    const known = this.#icons.get(icon as string);
+    if (known) return known;
+    if (this.#icons.size >= MAX_ICONS) this.#icons.clear();
+    const blob = toJpeg(bytes);
+    this.#icons.set(icon as string, blob);
+    return blob;
   }
 
   /** 今より新しければ、置き換えて true。同時に変えられても、全員が同じほうを選ぶ。 */
@@ -858,6 +900,16 @@ function checkName(name: string): string {
   return result;
 }
 
+async function checkIcon(image: Blob | undefined): Promise<Bytes | undefined> {
+  const icon = image && (await makeIcon(image));
+  if (image && !icon) throw new VeinError("invalid-data", "アイコンを画像として読めない");
+  return icon;
+}
+
+function toJpeg(bytes: Bytes): Blob {
+  return new Blob([bytes], { type: "image/jpeg" });
+}
+
 /** 電池と通信量を、ほかの人のために使わせない。 */
 function isMobile(): boolean {
   const { userAgent, maxTouchPoints } = navigator;
@@ -870,7 +922,7 @@ function enable(stream: MediaStream, enabled: boolean): void {
 }
 
 /** 形が正しくなければ undefined。 */
-function readProfile(content: Content): Omit<Member, "nodeId" | "person"> | undefined {
+function readProfile(content: Content): Omit<Member, "nodeId" | "person" | "icon"> | undefined {
   const data = decode(content) as Record<string, unknown> | null | undefined;
   if (typeof data !== "object" || data === null) return undefined;
   const { name, app, types } = data;

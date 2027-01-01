@@ -286,6 +286,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 |---|---|
 | `profile.name` | 画面に出す名前。64 文字まで |
 | `profile.app` | アプリの名前。例 `org.example.chat` |
+| `profile.icon` | 名前に添える画像（`Blob`）。省ける。真ん中を切り取り、64×64 までの JPEG に縮めて、全員に送る |
 | `types` | 独自の種類。`{ 種類名: { version, check } }`。`check(data, version)` が `true` を返したものだけを送り、受け取る。`version` は、受け取るときは送った側の版 |
 | `forward` | 11 人以上のルームで、ほかの人の分を次へ渡す役を引き受けるか。省くと、スマートフォンとタブレットでは断り、ほかでは引き受ける |
 | `roomName` | 画面に出すルーム名。64 文字まで。すでに名前のあるルームでは使われない。全員が抜けると名前も消えるので、前の名前を覚えておいて渡すとよい |
@@ -301,12 +302,13 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | 項目 | 内容 |
 |---|---|
 | `nodeId` | 自分の ID。入るたびに変わる |
-| `members` | 自分以外の参加者の一覧。各項目は `{ nodeId, name, app, types, person }`。`person` は、同じ人なら同じ値になる、確かめ済みの ID。本人の鍵を渡していない人では `undefined` |
+| `members` | 自分以外の参加者の一覧。各項目は `{ nodeId, name, app, types, person, icon }`。`icon` は、その人が選んだ小さな JPEG（`Blob`）か `undefined`。`person` は、同じ人なら同じ値になる、確かめ済みの ID。本人の鍵を渡していない人では `undefined` |
 | `person` | 自分の `person`。鍵を渡していなければ `undefined` |
 | `send(type, data, { to }?)` | 確実に、順番どおりに届ける。全員に送るときは、送り始めたら終わる。`to` に ID を渡すと 1 人だけに送り、相手が受け取るまで待つ |
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ、細かい動きや声を送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
+| `icon`、`setIcon(blob)` | 自分のアイコン（縮めた後のもの）と、それを変える関数。`undefined` を渡すと外す。画像として読めなければ `invalid-data` で失敗する。ほかの人には `member-icon` で伝わる |
 | `kind`、`listed` | `"private"` か `"public"`。公開ルームの一覧に載っているか |
 | `isFirst` | 入ったとき、ほかに誰もいなかったか。ルームを作ったときと、全員が抜けたルームに入ったときに `true` |
 | `roomName` | 画面に出すルーム名。まだなければ `undefined` |
@@ -335,6 +337,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `member-join` | 参加者 | 誰かが入り、名前が分かった。先にいた人についても起きる。しばらく待っても名前が分からなければ、`name` は空 |
 | `member-leave` | 参加者 | 誰かが去った。通信が切れたままの人は、約 1 分後 |
 | `member-rename` | `{ member, oldName }` | 誰かが名前を変えた。`member.name` は、もう新しい名前になっている |
+| `member-icon` | 参加者 | 誰かがアイコンを付けたか、変えたか、外した。入ったときのアイコンは、`member-join` で渡される |
 | `room-rename` | `{ name }` | ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる |
 | `message` | `{ from, type, version, data, direct, at, past }` | `send` で送られたものが届いた。`direct` は、自分だけに宛てられたとき `true`。`past` は、参加する前か、離れている間に送られたとき `true`。`at` は受け取った時刻（`Date`） |
 | `value` | `{ from, type, version, data }` | `publish` で送られたものが届いた |

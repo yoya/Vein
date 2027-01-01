@@ -1,6 +1,7 @@
 // 線を描くホワイトボード。独自の種類のデータと、最新の値、途中から入った人への引き継ぎの例。
 
-import { enterRoom, explain } from "../common/enter.ts";
+import { enterRoom, explain, iconOf } from "../common/enter.ts";
+import type { Member } from "../../src/client/index.ts";
 
 const COLORS = ["#222222", "#dd3333", "#2277cc"];
 /** 1 本の線の、x と y を交互に並べた数の上限。長い線は、ここで分ける。 */
@@ -64,7 +65,7 @@ async function share(sheet: Sheet): Promise<void> {
 room.on("message", ({ from, type, data }) => {
   if (type === SHEET) add(data);
   // 同じルームに、チャットから入っている人の文字。
-  if (type === "vein.text") text.textContent = `${from.name}: ${data.text}`;
+  if (type === "vein.text") text.replaceChildren(iconOf(from), `${from.name}: ${data.text}`);
 });
 
 document.querySelector<HTMLButtonElement>("#tools button")!.onclick = () => {
@@ -119,10 +120,18 @@ canvas.onpointerleave = () => room.publish(PEN, { color, points: [] });
 
 // ---- ほかの人 ----
 
-const pens = new Map<string, Line & { name: string }>();
+const pens = new Map<string, Line & { from: Member }>();
+/** 紙に描くための、読み込んだアイコン。 */
+const icons = new WeakMap<Blob, HTMLImageElement>();
+
+function loadIcon({ icon }: Member): HTMLImageElement | undefined {
+  if (!icon) return undefined;
+  if (!icons.has(icon)) icons.set(icon, Object.assign(iconOf({ icon }), { onload: redraw }) as HTMLImageElement);
+  return icons.get(icon);
+}
 
 room.on("value", ({ from, data }) => {
-  pens.set(from.nodeId, { ...data, name: from.name });
+  pens.set(from.nodeId, { ...data, from });
   redraw();
 });
 
@@ -165,12 +174,25 @@ function redraw(): void {
     const drawing = [...pens.values()].filter((pen) => pen.points.length > 2);
     for (const line of [...order, ...drawing, { color, points }]) drawLine(line);
     // 紙が小さく表示されていても、名前を読める大きさにする。
-    paper.font = `${(14 * canvas.width) / canvas.clientWidth}px system-ui`;
+    const size = (14 * canvas.width) / canvas.clientWidth;
+    paper.font = `${size}px system-ui`;
     for (const pen of pens.values()) {
       const [x, y] = pen.points.slice(-2);
       if (x === undefined || y === undefined) continue;
       paper.fillStyle = pen.color;
-      paper.fillText(`✎ ${pen.name}`, x, y);
+      paper.fillText("✎", x, y);
+      let left = x + paper.measureText("✎ ").width;
+      const icon = loadIcon(pen.from);
+      if (icon?.naturalWidth) {
+        paper.save();
+        paper.beginPath();
+        paper.arc(left + size * 0.65, y - size * 0.35, size * 0.65, 0, Math.PI * 2);
+        paper.clip();
+        paper.drawImage(icon, left, y - size, size * 1.3, size * 1.3);
+        paper.restore();
+        left += size * 1.6;
+      }
+      paper.fillText(pen.from.name, left, y);
     }
   });
 }

@@ -52,6 +52,30 @@ export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } 
   return { mine, others: [...people.values()] };
 }
 
+const pictures = new WeakMap<Blob, string>();
+/** 名前の左に置くアイコン。付けていない人では、何も出さない。 */
+export function iconOf({ icon }: { icon?: Blob }): HTMLImageElement | "" {
+  if (!icon) return "";
+  if (!pictures.has(icon)) pictures.set(icon, URL.createObjectURL(icon));
+  return Object.assign(new Image(), { className: "icon", alt: "", src: pictures.get(icon) });
+}
+
+/** アイコンと名前を出す。 */
+export function showName(element: Element, { name, icon }: { name: string; icon?: Blob }): void {
+  element.replaceChildren(iconOf({ icon }), name || "名前不明");
+}
+
+/** 覚えている自分のアイコン。どの接続先でも、同じものを使う。 */
+function savedIcon(): Blob | undefined {
+  const text = localStorage.getItem("icon");
+  return text ? new Blob([Uint8Array.from(atob(text), (c) => c.charCodeAt(0))], { type: "image/jpeg" }) : undefined;
+}
+
+async function saveIcon(icon: Blob | undefined): Promise<void> {
+  if (icon) localStorage.setItem("icon", btoa(String.fromCharCode(...new Uint8Array(await icon.arrayBuffer()))));
+  else localStorage.removeItem("icon");
+}
+
 /** 覚えている自分の名前。known は、その接続先で一度聞いたかどうか。 */
 function savedName(host: string): { name: string; known: boolean } {
   const known = localStorage.getItem(`name@${host}`);
@@ -122,7 +146,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
       const person = localStorage.getItem("person") ?? undefined;
-      const options = { profile: { name, app }, person, types: { ...types, ...roomTypes } };
+      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
@@ -241,26 +265,66 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   });
   const rename = async (next: string) => {
     await room.setName(next);
-    me.textContent = name = next;
+    name = next;
+    showMe();
   };
-  // 左の欄で開いた、ほかのルームの名前も一緒に変える。
+  const showMe = () => showName(me, { name, icon: room.icon });
+  // 左の欄で開いた、ほかのルームの名前とアイコンも一緒に変える。
   const outer = window.name === FRAME ? parent : window;
   const devices = document.createElement("p");
   const register = Object.assign(document.createElement("a"), { target: "_blank", textContent: "ほかの端末も同じ人として登録する" });
   register.href = `device?${new URLSearchParams({ supernode: describeInvite(invite).supernode })}`;
   devices.append(register);
-  const me = button(name, () =>
+
+  const settings = document.createElement("div");
+  const iconRow = document.createElement("div");
+  iconRow.className = "my-icon";
+  const problem = document.createElement("p");
+  problem.setAttribute("role", "alert");
+  const picker = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", hidden: true });
+  const changeIcon = async (image: Blob | undefined) => {
+    problem.textContent = "";
+    try {
+      await room.setIcon(image);
+      await saveIcon(room.icon);
+      showIcon();
+      outer.dispatchEvent(new CustomEvent("vein-icon", { detail: room.icon }));
+    } catch (error) {
+      const unreadable = error instanceof VeinError && error.code === "invalid-data";
+      problem.textContent = unreadable ? "画像として読めません" : explain(error);
+    }
+  };
+  picker.onchange = () => {
+    const image = picker.files![0];
+    picker.value = "";
+    if (image) void changeIcon(image);
+  };
+  const showIcon = () => {
+    showMe();
+    const choose = button(room.icon ? "画像を変える" : "プロフィール画像を選ぶ", () => picker.click());
+    iconRow.replaceChildren(iconOf(room), choose, ...(room.icon ? [button("外す", () => void changeIcon(undefined))] : []));
+  };
+  const about = document.createElement("p");
+  about.textContent = "画像は、小さく縮めて、ルームの全員に見せます。";
+  settings.append(iconRow, picker, about, problem, devices);
+
+  const me = button("", () =>
     askNewName("自分の名前", name, async (next) => {
       await rename(next);
       remember(next);
       outer.dispatchEvent(new CustomEvent("vein-name", { detail: next }));
-    }, devices),
+    }, settings),
   );
   outer.addEventListener("vein-name", (event) => {
     const next: string = (event as CustomEvent).detail;
     if (next !== name) rename(next).catch(() => {}); // もう離れたルーム。
   });
+  outer.addEventListener("vein-icon", (event) => {
+    const next: Blob | undefined = (event as CustomEvent).detail;
+    if (next !== room.icon) room.setIcon(next).then(showIcon, () => {});
+  });
   me.id = "me";
+  showIcon();
   const roomName = button("", () => askNewName("ルーム名（全員に見えます）", room.roomName ?? "", (next) => room.setRoomName(next)));
   Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
   if (room.kind === "public") {
@@ -292,7 +356,9 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
     const ids = person.map((m) => m.nodeId);
     const name = person[0]!.name || "名前不明";
     const isBlocked = ids.every((id) => blocked.has(id));
-    item.append(`${name}${count(person.length)} `, button(isBlocked ? "ブロックを解除" : "ブロック", () => {
+    const who = document.createElement("span");
+    who.append(iconOf(person.find((m) => m.icon) ?? {}), `${name}${count(person.length)}`);
+    item.append(who, " ", button(isBlocked ? "ブロックを解除" : "ブロック", () => {
       for (const id of ids) {
         if (isBlocked) room.unblock(id);
         else room.block(id);
@@ -301,7 +367,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
       }
       show();
     }));
-    if (ids.includes(room.owner!)) item.prepend("★ ");
+    if (ids.includes(room.owner!)) who.prepend("★ ");
     if (room.owner === room.nodeId) {
       const manage = (label: string, action: () => void) =>
         button(label, () => {
@@ -335,6 +401,7 @@ function showHeader(room: Room, invite: string, name: string, remember: (name: s
   room.on("member-join", show);
   room.on("member-leave", show);
   room.on("member-rename", show);
+  room.on("member-icon", show);
   room.on("owner-change", show);
   room.on("room-rename", showRoomName);
   room.on("reconnecting", () => (status.textContent = "再接続中…"));

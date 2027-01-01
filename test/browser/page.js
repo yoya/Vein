@@ -1145,6 +1145,79 @@ const tests = {
     first.frame.remove();
   },
 
+  async "サンプルのアイコン：選ぶと名前の左に出て、変える・外す・入り直すが伝わり、どの画面でも見える"() {
+    const a = await openChat("Ann");
+    await enter(a);
+    const { hash } = a.page.location;
+    const b = await openChat("Ben", hash);
+    await enter(b);
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+    check(!b.find(".icon") && !a.find("#me .icon"), "選ぶ前から出た");
+    const choose = (chat, file) => {
+      const files = new DataTransfer();
+      files.items.add(file);
+      chat.find("dialog [type=file]").files = files.files;
+      chat.find("dialog [type=file]").dispatchEvent(new Event("change"));
+    };
+    /** 左の半分と右の半分の色。 */
+    const colors = (image) => {
+      const context = Object.assign(document.createElement("canvas"), { width: 64, height: 64 }).getContext("2d");
+      context.drawImage(image, 0, 0, 64, 64);
+      return [10, 54].map((x) => [...context.getImageData(x, 32, 1, 1).data].map((v) => (v > 128 ? 1 : 0)).slice(0, 3).join(""));
+    };
+    a.find("#me").click();
+    choose(a, new File(["絵ではない"], "a.png", { type: "image/png" }));
+    await until("読めない画像を断る", () => a.text("dialog").includes("画像として読めません"));
+    // 横長の絵の、真ん中の正方形だけを使う。左から、青、赤、緑、青。
+    const wide = Object.assign(document.createElement("canvas"), { width: 1600, height: 800 });
+    const paint = wide.getContext("2d");
+    ["#00f", "#f00", "#0f0", "#00f"].forEach((color, i) => {
+      paint.fillStyle = color;
+      paint.fillRect(i * 400, 0, 400, 800);
+    });
+    choose(a, new File([await new Promise((resolve) => wide.toBlob(resolve))], "b.png", { type: "image/png" }));
+    await until("相手の一覧に出る", () => b.find("header li span > .icon:first-child")?.naturalWidth === 64);
+    const seen = colors(b.find("header li .icon")).join();
+    check(seen === "100,010", `真ん中を切り取っていない: ${seen}`);
+    check(a.find("#me > .icon:first-child") && a.find("dialog .my-icon .icon") && a.text("#me") === "Ann", "自分の名前に出ない");
+    a.find("dialog").close();
+
+    a.find("[name=text]").value = "こんにちは";
+    a.find("#compose").requestSubmit();
+    await until("発言の名前の左に出る", () => b.text("#log").includes("こんにちは") && b.find("#log b > .icon:first-child")?.naturalWidth === 64);
+    check(a.find("#log .mine b > .icon"), "自分の発言に出ない");
+    check(b.find("#log b > .icon").getBoundingClientRect().height < 30, "アイコンが大きい");
+
+    // 後から入った人と、ほかの画面。
+    const voice = await openFrame(`/voice${hash}`);
+    await until("声の画面", () => [...voice.page.document.querySelectorAll("#people b")].some((x) => x.textContent === "Ann" && x.querySelector(".icon")));
+    voice.frame.remove();
+    const late = await joinRoom(hash, { profile: { name: "Late", app: "org.example.test", icon: await new Promise((resolve) => wide.toBlob(resolve)) } });
+    const changes = [];
+    late.on("member-icon", (member) => changes.push(member));
+    await until("API でも、後から来た人に届く", () => late.members.find((m) => m.name === "Ann")?.icon?.type === "image/jpeg");
+    check(late.icon.size <= 2000, `大きい: ${late.icon.size}`);
+    await until("API で渡したものが届く", () => [...b.page.document.querySelectorAll("header li")].some((x) => x.textContent.includes("Late") && x.querySelector(".icon")));
+    const error = await late.setIcon(new Blob(["x"])).catch((e) => e);
+    check(error?.code === "invalid-data" && late.icon, `誤りの扱いが違う: ${error?.code}`);
+    await late.setName("Later");
+    await sleep(300);
+    check(changes.length === 0, "名前だけを変えたのに、アイコンが変わったと知らせた");
+
+    a.page.location.reload();
+    await new Promise((resolve) => (a.frame.onload = resolve));
+    await until("読み込み直しても残る", () => a.find("#me > .icon"));
+    // 枠どうしは保存先が同じなので、Ben の名前で戻る。アイコンがあるのは、この人だけ。
+    await until("入り直した人のアイコンが届く", () => late.members.length === 2 && late.members.some((m) => m.icon));
+    a.find("#me").click();
+    [...a.page.document.querySelectorAll("dialog button")].find((x) => x.textContent === "外す").click();
+    await until("外すと、相手からも消える", () => changes.length === 1 && !changes[0].icon);
+    await until("自分からも消える", () => !a.find("#me .icon") && localStorage.getItem("icon") === null);
+    check(b.find("#log b > .icon"), "前の発言のアイコンまで消えた");
+    late.leave();
+    for (const c of [a, b]) c.frame.remove();
+  },
+
   async "サンプルのチャット：1 人だけのときに読み込み直しても、ルーム名が残る"() {
     const known = await openChat("Alice");
     await enter(known);

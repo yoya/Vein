@@ -1,6 +1,6 @@
 // 声を共有する。話している人が分かり、相手ごとに音量を変えられる。
 
-import { enterRoom, explain } from "../common/enter.ts";
+import { enterRoom, explain, showName } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const people = document.querySelector("#people")!;
@@ -78,10 +78,11 @@ setInterval(() => {
 
 // ---- 参加者 ----
 
-room.on("member-join", ({ nodeId, name }: Member) => {
+room.on("member-join", (member: Member) => {
+  const { nodeId } = member;
   const item = document.createElement("li");
   item.innerHTML = `<b></b> <span>マイク切</span> <label>音量 <input type="range" min="0" max="2" step="0.1" value="1"></label>`;
-  item.querySelector("b")!.textContent = name || "名前不明";
+  showName(item.querySelector("b")!, member);
   const volume = new GainNode(audio);
   volume.connect(audio.destination);
   const slider = item.querySelector("input")!;
@@ -90,7 +91,9 @@ room.on("member-join", ({ nodeId, name }: Member) => {
   people.append(item);
 });
 
-room.on("member-rename", ({ member }) => (rows.get(member.nodeId)!.item.querySelector("b")!.textContent = member.name));
+const showAgain = (member: Member) => showName(rows.get(member.nodeId)!.item.querySelector("b")!, member);
+room.on("member-rename", ({ member }) => showAgain(member));
+room.on("member-icon", showAgain);
 
 room.on("member-leave", ({ nodeId }) => {
   const row = rows.get(nodeId)!;

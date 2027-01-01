@@ -1,6 +1,6 @@
 // 文字とファイルのチャット。
 
-import { button, enterRoom, explain } from "../common/enter.ts";
+import { button, enterRoom, explain, iconOf } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;
@@ -12,7 +12,7 @@ const room = await enterRoom("org.example.chat");
 /** 自分のほかの端末は、自分として見せる。 */
 const isMine = ({ person }: Member) => person !== undefined && person === room.person;
 const addTheirs = (from: Member, content: string, at: Date) =>
-  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at) : addPost(from.name, content, "", at);
+  isMine(from) ? addPost("自分（ほかの端末）", content, "mine", at, from.icon) : addPost(from.name, content, "", at, from.icon);
 
 // ---- 文字 ----
 
@@ -128,13 +128,13 @@ room.on("closed", () => compose.remove());
 // ---- 表示 ----
 
 /** 1 件を時刻の順に足し、中身の入れ物を返す。相手の文字は、HTML として扱わない。 */
-function addPost(name: string, content: string, kind = "", at = new Date()): HTMLElement {
+function addPost(name: string, content: string, kind = "", at = new Date(), icon = kind === "mine" ? room.icon : undefined): HTMLElement {
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 50;
   const item = document.createElement("li");
   item.className = kind;
   if (kind !== "note") item.innerHTML = "<b></b> <time></time><p></p>";
   const [who, time, body = item] = item.children as unknown as HTMLElement[];
-  if (who) who.textContent = name;
+  who?.append(iconOf({ icon }), name);
   if (time) {
     const today = at.toDateString() === new Date().toDateString();
     time.textContent = at.toLocaleString([], { ...(!today && { month: "numeric", day: "numeric" }), hour: "2-digit", minute: "2-digit" });

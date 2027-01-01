@@ -1,7 +1,7 @@
 // 3D の町を歩いて、近くの人と声で、全員と文字で話す。
 // 全員には粗い位置（毎秒 1 回）、近くの人には細かい位置（毎秒 10 回）と声を送る。誰が近いかは、自分で決める。
 
-import { enterRoom, explain } from "../common/enter.ts";
+import { enterRoom, explain, iconOf, showName } from "../common/enter.ts";
 import type { Member } from "../../src/client/index.ts";
 import { ANIMALS, animalOf } from "./animal.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
@@ -66,7 +66,7 @@ function addPerson(member: Member | undefined, pose: Pose): Person {
   label.append(document.createElement("p"), document.createElement("b"));
   get("#labels").append(label);
   const person = { member, avatar: new Avatar(pose), label, quietAt: 0 };
-  label.lastElementChild!.textContent = member ? member.name || "名前不明" : "";
+  if (member) showName(label.lastElementChild!, member);
   return person;
 }
 
@@ -84,10 +84,12 @@ room.on("value", ({ from, type, data }) => {
   if (person) person.avatar.moveTo(data);
   else people.set(from.nodeId, addPerson(from, data));
 });
-room.on("member-rename", ({ member }) => {
+const showAgain = (member: Member) => {
   const person = people.get(member.nodeId);
-  if (person) person.label.lastElementChild!.textContent = member.name;
-});
+  if (person) showName(person.label.lastElementChild!, member);
+};
+room.on("member-rename", ({ member }) => showAgain(member));
+room.on("member-icon", showAgain);
 room.on("member-leave", ({ nodeId }) => remove(nodeId));
 function remove(nodeId: string): void {
   people.get(nodeId)?.label.remove();
@@ -205,8 +207,10 @@ function placeVoices(): void {
 
 // ---- 文字 ----
 
-function write(text: string): void {
-  log.append(Object.assign(document.createElement("p"), { textContent: text }));
+function write(text: string, from: { icon?: Blob } = {}): void {
+  const line = document.createElement("p");
+  line.append(iconOf(from), text);
+  log.append(line);
   while (log.children.length > 30) log.firstElementChild!.remove();
 }
 function say(person: Person | undefined, text: string): void {
@@ -216,10 +220,10 @@ function say(person: Person | undefined, text: string): void {
 }
 room.on("message", ({ from, type, data, past }) => {
   if (type !== "vein.text") return;
-  write(`${from.name || "名前不明"}: ${data.text}`);
+  write(`${from.name || "名前不明"}: ${data.text}`, from);
   if (!past) say(people.get(from.nodeId), data.text);
 });
-room.on("file", ({ from, name }) => write(`${from.name || "名前不明"} が ${name} を送りました（チャットで開けます）`));
+room.on("file", ({ from, name }) => write(`${from.name || "名前不明"} が ${name} を送りました（チャットで開けます）`, from));
 get<HTMLFormElement>("#say").onsubmit = async (event) => {
   event.preventDefault();
   const input = get<HTMLInputElement>("#say input");
@@ -335,21 +339,21 @@ scene.addEventListener("wheel", (event) => {
   look.far = Math.min(16, Math.max(2.5, look.far * Math.exp(event.deltaY * 0.001)));
 }, { passive: false });
 
+/** 止まらずに歩いている秒数。 */
+let walked = 0;
 /** 自分を動かす。向きは、カメラから見た向き。 */
 function walk(seconds: number): void {
   const right = Number(keys.has("right")) - Number(keys.has("left")) + stick.x;
   const back = Number(keys.has("down")) - Number(keys.has("up")) + stick.y;
-/** 止まらずに歩いている秒数。 */
-let walked = 0;
   const tilt = Math.hypot(right, back);
   let { x, y, z, yaw, act } = mine.pose;
   if (act === "wave" && performance.now() > waveUntil) act = "";
+  walked = tilt > 0.1 ? walked + seconds : 0;
   if (tilt > 0.1) {
     const pace = WALK + (HURRY - WALK) * Math.min(1, Math.max(0, (walked - HURRY_AFTER) / HURRY_IN));
     const speed = ((keys.has("run") ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
-  walked = tilt > 0.1 ? walked + seconds : 0;
     ({ x, z } = pushOut(x + dx * speed, y, z + dz * speed));
     yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
     if (act === "dance") act = "";
