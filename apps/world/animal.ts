@@ -68,7 +68,10 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
   add("ball", [0, 0.39, 0.04], [0.8, 0.77, 0.76], fur);
   add("ball", [0, 0.65, 0], [0.93, 0.24, 0.87], cloth);
   for (const side of [-1, 1]) {
-    const arm = joint([side * 0.37, 0.52, -0.09], 0, -side * swing, side * raise[side < 0 ? 0 : 1]);
+    // 上げた腕は、大きな頭に隠れないよう、付け根ごと外と上へ寄せる。
+    const angle = raise[side < 0 ? 0 : 1];
+    const lift = Math.min(1, Math.max(0, angle - 0.5));
+    const arm = joint([side * (0.37 + lift * 0.15), 0.52 + lift * 0.2, -0.09], 0, -side * swing, side * angle);
     add("ball", [0, -0.14, 0], [0.18, 0.42, 0.26], limbs, arm);
     const foot = joint([side * 0.18, 0.21, -0.08], 0, side * swing);
     add("ball", [0, -0.11, -0.02], [0.29, 0.2, 0.43], penguin ? ORANGE : limbs, foot);

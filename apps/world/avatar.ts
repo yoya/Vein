@@ -88,7 +88,7 @@ export class Avatar {
     const roll = dancing ? Math.sin(beat) * 0.12 : Math.sin(this.#stride) * 0.07 * this.#speed;
     const body = place([x, y + bounce, z], [1, 1, 1], yaw + (dancing ? Math.sin(beat / 2) * 0.5 : 0), 0, roll);
     const raise = (side: number) =>
-      dancing ? 1.9 + Math.sin(beat + side) * 0.5 : act === "wave" && side === 1 ? 2 + Math.sin(time * 12) * 0.35 : 0.5;
+      dancing ? 1.9 + Math.sin(beat + side) * 0.5 : act === "wave" && side === 1 ? 2.1 + Math.sin(time * 12) * 0.4 : 0.5;
     drawAnimal(parts, body, animalOf(animal, hue), { cloth: color(hue, 0.55, 0.6), swing, raise: [raise(-1), raise(1)], loud: this.loud, time, fine });
   }
 }
