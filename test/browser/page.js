@@ -172,13 +172,21 @@ function noise(size) {
 const digest = async (blob) => new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())).join();
 const path = async (room) => (await room.stats()).map((s) => s.path).join();
 
-/** 別のページを、同じ窓の中の枠で開く。 */
+/** 別のページを、同じ窓の中の枠で開く。同じブラウザのタブどうしの知らせを止め、別の端末のように扱う。戻すには RealChannel を使う。 */
 async function openFrame(url) {
   const frame = document.createElement("iframe");
   // 窓からはみ出すと、WebKit が描画を 10 秒に 1 回まで間引く。
   frame.style = "position: fixed; top: 0; left: 0; width: 400px; height: 600px";
   frame.src = url;
   document.body.append(frame);
+  const separate = ({ target }) => {
+    if (!target.contentWindow) return;
+    const page = target.contentWindow;
+    page.RealChannel = page.BroadcastChannel;
+    page.BroadcastChannel = class { postMessage() {} };
+    page.document.addEventListener("load", separate, true); // アプリが中に開く、ほかのルームの枠。
+  };
+  frame.addEventListener("load", separate);
   await new Promise((resolve) => (frame.onload = resolve));
   const find = (selector) => frame.contentDocument.querySelector(selector);
   const text = (selector) => find(selector)?.innerText ?? "";
@@ -193,6 +201,24 @@ async function openChat(name, hash = "", page = `/?supernode=${encodeURIComponen
   chat.frame.addEventListener("load", hook); // 一覧で選ぶと、読み込み直される。
   await until("名前の欄が出る", () => chat.find("dialog[open]"));
   return chat;
+}
+/** 無音に近い WAV。長さは秒。 */
+const wav = (page, name, seconds) => {
+  const rate = 8000;
+  const data = new DataView(new ArrayBuffer(44 + rate * seconds));
+  const text = (at, value) => [...value].forEach((c, i) => data.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"), text(8, "WAVEfmt "), text(36, "data");
+  for (const [at, value] of [[4, data.byteLength - 8], [16, 16], [24, rate], [28, rate], [40, rate * seconds]]) data.setUint32(at, value, true);
+  for (const [at, value] of [[20, 1], [22, 1], [32, 1], [34, 8]]) data.setUint16(at, value, true);
+  for (let i = 44; i < data.byteLength; i++) data.setUint8(i, 128 + (i % 20 < 10 ? 1 : 0));
+  return new page.File([data], name, { type: "audio/wav" });
+};
+/** ファイルを選ぶ欄に入れる。 */
+function choose(page, picker, files) {
+  const data = new page.DataTransfer();
+  for (const file of files) data.items.add(file);
+  picker.files = data.files;
+  picker.dispatchEvent(new page.Event("change"));
 }
 /** 聞かれたことに答えて入る。空の欄は、ルーム名だけのはず。一覧が出たら、非公開ルームを作る。 */
 const enter = (chat, roomName = "試験") => until("入る", () => {
@@ -211,8 +237,9 @@ const myName = (app) => app.find("#me")?.title.split(" として")[0];
 
 /** 枠の中での保存を、枠の中だけに閉じ込め、本人の鍵を差し替える。保存先は、並んで動くほかの試験と共通なので。 */
 function usePerson({ page }, person = null) {
-  const stored = { person };
+  const stored = { person, devices: null, "device-id": null, "person-removed": null };
   const { getItem } = page.Storage.prototype;
+  page.Storage.prototype.removeItem = (key) => void (stored[key] = null);
   page.Storage.prototype.getItem = function (key) { return key in stored ? stored[key] : getItem.call(this, key); };
   page.Storage.prototype.setItem = (key, value) => void (stored[key] = value);
   return stored;
@@ -788,7 +815,7 @@ const tests = {
     a.find("#say input").value = "やあ";
     a.find("#say button").click();
     await until("文字を送れる", () => far.got("message").some((m) => m.data.text === "やあ"));
-    check(!a.find("#tools select") && !a.find("#tools input"), "個別の設定が、下の欄に残った");
+    check(a.page.document.querySelectorAll("#tools select, #tools input").length === 1, "個別の設定が、下の欄に残った");
     a.find("#me").click();
     const animal = a.find("dialog .profile select");
     check(animal.options.length === 8, "動物を選べない");
@@ -802,7 +829,8 @@ const tests = {
     color.dispatchEvent(new a.page.Event("input"));
     await until("服の色が伝わる", () => last().hue === 123);
     a.find("dialog").close();
-    a.find("#dance").click();
+    a.find("#moves").value = "dance";
+    a.find("#moves").dispatchEvent(new a.page.Event("change"));
     await until("踊りが伝わる", () => last().act === "dance");
     far.leave();
     await until("去った人が消える", () => !/Far/.test(names()));
@@ -810,6 +838,54 @@ const tests = {
     clearInterval(sending);
     a.frame.remove();
     b.leave();
+  },
+
+  async "アプリの 3D のミュージックボックス：置いた近くの人だけに、同じ所が聞こえ、BGM は小さくなり、片付けると止まる"() {
+    const TYPE = "org.example.world.box";
+    const { rooms: [plain], invite } = await openRooms(["Plain"], { [TYPE]: { version: 1, check: () => true } });
+    const open = async (name) => {
+      const world = await openFrame(`/world?name=${name}${invite.slice(invite.indexOf("#"))}`);
+      const { page } = world;
+      await until("名前の欄が出る", () => world.find("dialog[open]"));
+      const { Audio } = page;
+      const made = [];
+      page.Audio = function (...args) {
+        made.push(new Audio(...args));
+        return made.at(-1);
+      };
+      await enter(world);
+      await until("3D が動き出す", () => world.text("#near"));
+      [world.bgm, world.box] = made;
+      page.document.body.click();
+      return world;
+    };
+    const a = await open("Ann");
+    const b = await open("Ben");
+    // 遠くに、曲の入ったものがある。
+    const far = { id: "far", x: 0, y: 0, z: -57, yaw: 0, list: { songs: [{ id: "x/1", name: "遠い曲", ms: 60_000, at: 1 }], gone: [], play: { n: 1, id: "x/1", at: 1 } } };
+    await plain.send(TYPE, far);
+    choose(a.page, a.find("#music [type=file]"), [wav(a.page, "背景.wav", 40)]);
+    await until("BGM が鳴る", () => !a.bgm.paused && !b.bgm.paused);
+    const loud = b.bgm.volume;
+    check(a.text("#box") === "♪ 置く" && a.box.paused, "遠いものを操作できるか、聞こえた");
+
+    a.find("#box").click();
+    // 置いてすぐに選んでも、入る。
+    choose(a.page, a.find("#box-panel [type=file]"), [wav(a.page, "箱の曲.wav", 60)]);
+    await until("近くの人にも、同じ所が聞こえる", () =>
+      !a.box.paused && !b.box.paused && a.box.currentTime > 1 && a.box.duration === 60 && b.box.duration === 60 && Math.abs(a.box.currentTime - b.box.currentTime) < 0.3);
+    check(a.text("#box") === "♪ 曲を選ぶ" && !a.find("#box-panel").hidden, "操作する欄が出ない");
+    check(b.bgm.volume < loud && a.bgm.volume < b.bgm.volume + 0.01, `BGM が小さくならない：${a.bgm.volume} と ${b.bgm.volume}`);
+    const box = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
+    check(box.list.songs.length === 1 && Math.hypot(box.x, box.z) < 10, "置いた所が違う");
+
+    a.page.confirm = () => true;
+    a.find("#box-remove").click();
+    await until("片付けると止まり、BGM が戻る", () => a.box.paused && b.box.paused && b.bgm.volume === loud && a.text("#box") === "♪ 置く" && a.find("#box-panel").hidden);
+    await plain.send(TYPE, box); // 遅れて届いた、古い知らせ。
+    await sleep(500);
+    check(a.text("#box") === "♪ 置く" && b.box.paused, "片付けたものが戻った");
+    for (const world of [a, b]) world.frame.remove();
   },
 
   async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {
@@ -1181,6 +1257,33 @@ const tests = {
     chat.frame.remove();
   },
 
+  async "アプリの参加者の一覧：同じブラウザのタブは、登録していなくても自分にまとめ、ブロックを出さない"() {
+    const { rooms: [plain], invite } = await openRooms(["Ann"]);
+    const open = async () => {
+      const chat = await openChat("Ann", invite);
+      chat.page.BroadcastChannel = chat.page.RealChannel;
+      return chat;
+    };
+    const a = await open();
+    const b = await open();
+    await enter(a);
+    await enter(b);
+    const c = await open();
+    usePerson(c, createPersonKey()); // 後から登録したタブ。
+    await enter(c);
+    // 名前が同じだけの Ann は、ほかの人のまま。
+    await until("自分にまとまる", () => [a, b, c].every((x) => x.text("summary") === "自分（3 台）と 1 人"));
+    check([a, b, c].every((x) => x.page.document.querySelectorAll("header details li").length === 1), "自分が一覧に出た");
+    b.find("[name=text]").value = "別のタブから";
+    b.find("#compose").requestSubmit();
+    await until("自分の発言として出る", () => a.text("#log .mine").includes("別のタブから"));
+    await plain.send("vein.text", { text: "別の人から" });
+    await until("別の人の発言が出る", () => [...a.page.document.querySelectorAll("#log li:not(.mine)")].some((li) => li.textContent.includes("別の人から")));
+    b.frame.remove();
+    await until("閉じたタブは数えない", () => a.text("summary") === "自分（2 台）と 1 人");
+    for (const x of [a, c]) x.frame.remove();
+  },
+
   async "アプリの端末の登録：数字を確かめてから鍵を渡し、3 台目がいれば中止する"() {
     const page = `/device?supernode=${encodeURIComponent(config.main)}`;
     const press = (d, label) => [...d.page.document.querySelectorAll("button")].find((b) => b.textContent.includes(label)).click();
@@ -1213,6 +1316,8 @@ const tests = {
     answer(code);
     await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録しました")));
     check(stored.person && stored.person === received.person, "同じ鍵にならない");
+    const ids = [stored, received].map((s) => JSON.parse(s.devices).map((d) => d.id).sort().join());
+    check(ids[0] === ids[1] && ids[0].split(",").length === 2, `互いの一覧に載らない: ${ids}`);
     // 終わった画面を読み込み直しても、使い終わった招待でやり直さない。
     second.page.location.reload();
     await until("始めの画面に戻る", () => second.text("#step").includes("端末を足す"));
@@ -1228,6 +1333,137 @@ const tests = {
     await until("中止する", () => again.first.text("[role=alert]").includes("ほかにも開いた端末がある"));
     check(!again.first.find("form") && !again.stored.person, "中止した後も、鍵を渡せる");
     again.first.frame.remove();
+  },
+
+  async "アプリの端末の一覧：同じルームで出会うと載り、削除すると、その端末が登録を消して別の人になる"() {
+    const person = createPersonKey();
+    const { invite: hash } = await openRooms(["Plain"]);
+    const a = await openChat("Ann", hash);
+    const pc = usePerson(a, person);
+    await enter(a);
+    const b = await openChat("Ann", hash);
+    const phone = usePerson(b, person);
+    await enter(b);
+    // 鍵の違う人には、伝えない。
+    const other = await joinRoom(hash, {
+      profile: { name: "Other", app: "org.example.test" }, person: createPersonKey(), types: { "org.example.devices": { version: 1, check: () => true } },
+    });
+    all.push(other);
+    const leaked = [];
+    other.on("message", ({ type }) => type === "org.example.devices" && leaked.push(type));
+    const list = (s) => JSON.parse(s.devices ?? "[]");
+    await until("互いに載る", () => list(pc).length === 2 && list(phone).length === 2);
+    // 違う人が送った削除は、聞かない。
+    await other.send("org.example.devices", list(phone).map((d) => ({ ...d, removed: true })));
+    await sleep(500);
+    check(pc.person && phone.person && !list(pc).some((d) => d.removed), "違う人の削除を聞いた");
+
+    // 登録の画面は別のタブなので、storage イベントで伝わる。
+    pc.devices = JSON.stringify(list(pc).map((d) => (d.id === phone["device-id"] ? { ...d, removed: true } : d)));
+    const removedId = phone["device-id"];
+    a.page.dispatchEvent(new a.page.StorageEvent("storage", { key: "devices", newValue: pc.devices }));
+    await until("削除された端末が、登録を消す", () => phone.person === null && phone.devices === null && phone["person-removed"]);
+    await until("消し終えたと伝わる", () => list(pc).find((d) => d.id === removedId)?.gone);
+    check(pc.person === person && !list(pc).find((d) => d.id === pc["device-id"]).removed, "残した端末まで消えた");
+    await until("2 台に数えなくなる", () => a.text("summary").startsWith("自分と"));
+    check(leaked.length === 0, "違う人に一覧を送った");
+    for (const c of [a, b]) c.frame.remove();
+
+    // 一覧の画面。
+    const now = Date.now();
+    try {
+      localStorage.setItem("person", person);
+      localStorage.setItem("devices", JSON.stringify([{ id: "x", name: "iPhone の Safari", seen: now }, { id: "y", name: "終わった端末", seen: now, removed: true, gone: true }]));
+      const d = await openFrame(`/device?supernode=${encodeURIComponent(config.main)}`);
+      d.page.confirm = () => true;
+      const press = (label) => [...d.page.document.querySelectorAll("li button")].find((x) => x.textContent === label).click();
+      await until("一覧が出る", () => d.page.document.querySelectorAll("li").length === 2);
+      check(d.text("ul").includes("（この端末）") && !d.text("ul").includes("終わった端末"), "一覧の中身が違う");
+      press("削除");
+      check(d.text("ul").includes("削除待ち") && JSON.parse(localStorage.getItem("devices")).find((x) => x.id === "x").removed, "削除が残らない");
+      press("一覧から隠す");
+      check(d.page.document.querySelectorAll("li").length === 1, "隠せない");
+      d.frame.remove();
+    } finally {
+      for (const key of ["person", "devices", "device-id"]) localStorage.removeItem(key);
+    }
+  },
+
+  async "アプリのミュージックボックス：時計がずれた端末でも同じ所を鳴らし、足した人が抜けても続き、外すと止まる"() {
+    const { invite } = await openRooms(["Plain"]);
+    /** alone なら、ほかの画面に触れても鳴り止まない、別の端末のように扱う。 */
+    const open = async (name, skew, alone = true, to = invite) => {
+      const chat = await openChat(name, to);
+      const { page } = chat;
+      const { Audio } = page;
+      if (!alone) page.BroadcastChannel = page.RealChannel;
+      const made = [];
+      page.Audio = function (...args) {
+        const audio = new Audio(...args);
+        made.push(audio);
+        return audio;
+      };
+      const now = page.Date.now;
+      page.Date.now = () => now() + skew;
+      await enter(chat);
+      chat.audio = made[0]; // 最初に作るのが、鳴らすためのもの。
+      chat.touch = () => page.document.body.click();
+      chat.press = (label) => [...chat.page.document.querySelectorAll("#music button")].find((b) => b.textContent === label).click();
+      chat.songs = () => [...chat.page.document.querySelectorAll("#music li button:first-child")].map((b) => b.textContent);
+      return chat;
+    };
+    const a = await open("Ann", 0);
+    const b = await open("Ben", 3_600_000);
+    choose(a.page, a.find("#music [type=file]"), [wav(a.page, "一曲目.wav", 60), wav(a.page, "二曲目.wav", 50), new a.page.File(["x"], "悪い.exe")]);
+    await until("一覧が伝わる", () => b.songs().join() === "▶ 一曲目,二曲目");
+    await until("違う種類は断る", () => a.find("#music [role=alert]").textContent.includes("音声のファイルではありません"));
+    check(a.audio.paused && b.audio.paused, "画面に触れる前に鳴った");
+
+    a.touch();
+    b.touch();
+    /** 2 つの画面の、鳴らしている位置のずれ（秒）。 */
+    const gap = () => Math.abs(a.audio.currentTime - b.audio.currentTime);
+    const together = (least) => !a.audio.paused && !b.audio.paused && Math.min(a.audio.currentTime, b.audio.currentTime) > least && a.audio.duration === b.audio.duration && gap() < 0.3;
+    await until("同じ所を鳴らす", () => together(1));
+    await sleep(2000);
+    // 計算機が混んでいると、WebKit は音を 1 秒ほど止めることがある。その後に、正しい所へ追いつけばよい。
+    const due = () => a.find("#music p").textContent.match(/（(\d+):(\d+)/).slice(1).reduce((min, s) => min * 60 + Number(s), 0);
+    await until("同じ所を鳴らし続ける", () => together(3) && Math.abs(a.audio.currentTime - due()) < 1.5);
+
+    b.press("次の曲");
+    await until("両方が次の曲に替わる", () => together(0.2) && a.audio.duration === 50 && a.songs()[1] === "▶ 二曲目");
+    b.press("全員で停止");
+    await until("両方が止まる", () => a.audio.paused && b.audio.paused && a.find("#music p").textContent.startsWith("停止中"));
+    const stopped = a.audio.currentTime;
+    a.press("全員で再生");
+    await until("続きから鳴る", () => together(stopped - 0.2));
+
+    // 足した人が抜けても続く。後から来た人は、残った人から受け取る。
+    a.frame.remove();
+    const c = await open("Cat", -3_600_000, false);
+    c.touch();
+    await until("後から来た人も同じ所を鳴らす", () => !c.audio.paused && c.audio.currentTime > 0.5 && c.audio.duration === b.audio.duration && Math.abs(c.audio.currentTime - b.audio.currentTime) < 0.3);
+    // 同じ人が別のタブで開いたら、触れたほうだけで鳴らす。
+    const d = await open("Cat", 0, false);
+    d.touch();
+    await until("触れたほうだけで鳴る", () => c.audio.paused && !d.audio.paused);
+    c.touch();
+    await until("元に戻る", () => !c.audio.paused && d.audio.paused);
+    b.press("自分だけ消す");
+    await until("自分だけ消える", () => b.audio.paused && !c.audio.paused);
+    b.press("聴く");
+    await until("また鳴る", () => !b.audio.paused);
+    for (const left of [1, 0]) {
+      [...c.page.document.querySelectorAll("#music li button")].find((x) => x.textContent === "外す").click();
+      await until("一覧から消える", () => b.songs().length === left && c.songs().length === left);
+    }
+    await until("鳴り止む", () => b.audio.paused && c.audio.paused);
+
+    // 公開ルームでは、触れただけでは鳴らさない。
+    const { invite: open2 } = await openRooms(["Plain"], TYPES, { kind: "public", roomName: `BGM ${Math.random()}` });
+    const e = await open("Eve", 0, true, open2);
+    check([...e.page.document.querySelectorAll("#music button")].some((x) => x.textContent === "聴く"), "公開ルームで、押す前から聴くことになっている");
+    localStorage.removeItem("bgm");
   },
 
   async "アプリの URL：/ で名前を一度だけ聞き、そのままチャットに入る。前の URL の招待でも入れる"() {
