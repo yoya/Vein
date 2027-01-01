@@ -142,6 +142,7 @@ export class Mesh {
   #turn: TurnAccess | undefined;
   #turnAt = 0;
   #mic: MediaStreamTrack | null = null;
+  #micTo: ReadonlySet<string> | undefined;
   #bulk = { amount: 0, at: 0 };
   #heardAt = 0;
   #rejoinDelay = FIRST_REJOIN_DELAY;
@@ -196,10 +197,15 @@ export class Mesh {
     if (!wanted && !remote.link) this.#askLink(nodeId, remote);
   }
 
-  /** 全員に送る音声。後から繋がる相手にも送る。 */
-  setMic(track: MediaStreamTrack | null): void {
+  /** 直接の相手に送る音声。後から繋がる相手にも送る。to があれば、その人だけに送る。 */
+  setMic(track: MediaStreamTrack | null, to?: ReadonlySet<string>): void {
     this.#mic = track;
-    for (const { link } of this.#remotes.values()) link?.setMic(track);
+    this.#micTo = to;
+    for (const [nodeId, { link }] of this.#remotes) link?.setMic(this.#micFor(nodeId));
+  }
+
+  #micFor(nodeId: string): MediaStreamTrack | null {
+    return !this.#micTo || this.#micTo.has(nodeId) ? this.#mic : null;
   }
 
   /** 話したいか、やめたかを、スーパーノードに伝える。 */
@@ -514,7 +520,7 @@ export class Mesh {
       n,
       turn: this.#turn!,
       relayOnly: this.#options.relayOnly ?? false,
-      mic: this.#mic,
+      mic: this.#micFor(nodeId),
       send: (signal) =>
         this.#sendSignal(nodeId, signal.kind === "offer" ? { ...signal, extra: remote.extra && !this.#isAssigned(nodeId) } : signal),
       allowRelayed: (size) => this.#allowRelayed(size),

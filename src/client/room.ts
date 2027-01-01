@@ -157,11 +157,11 @@ export interface RoomEvents {
   "file-remove": { id: string };
   /** 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに起きる。 */
   audio: { from: Member; stream: MediaStream };
-  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。大人数のルームでは 4 人まで。 */
+  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。大人数のルームでは、全員に話す 4 人と、近くで話す人。 */
   speakers: Member[];
   /**
    * 自分のマイクが入ったか、切れたか、話す順番が変わった。マイクを抜かれたときにも切れる。
-   * 大人数のルームで待っている人がいると、5 分で切れる。
+   * 大人数のルームで待っている人がいると、5 分で切れる。近くの人にだけ話しているときは切れない。
    */
   mic: MicState;
   /** このアプリが扱えない種類。 */
@@ -183,8 +183,10 @@ export interface Mic extends Readonly<MicState> {
    * 話し始める。利用者に許可を求めて、マイクを開く。大人数のルームでは、順番が来て話し始めるまで待つ。
    * 待つ間に release を呼ぶと、話さずに終わる。
    * track を渡すと、マイクの代わりにそれを送る。渡した track は、release しても止めない。
+   * scope を near にすると、setNear で選んだ人にだけ話す。順番を待たず、離れた所で何組でも同時に話せる。
+   * 大人数のルームでは、互いに選んでいる人の間でだけ聞こえる。
    */
-  request(options?: { track?: MediaStreamTrack }): Promise<void>;
+  request(options?: { track?: MediaStreamTrack; scope?: "all" | "near" }): Promise<void>;
   /** 話すのをやめ、マイクを閉じる。 */
   release(): void;
 }
@@ -390,6 +392,7 @@ export class Room {
     if (near.length > MAX_NEAR) throw new VeinError("invalid-data", `近くの人は ${MAX_NEAR} 人まで`);
     if (!near.every((id) => this.#entries.has(id))) throw new VeinError("not-member", "ルームにいない人");
     this.#delivery.setNear(near);
+    this.#voice.setNear(near);
   }
 
   /** ファイルか画像を送る。20 MB まで。知らせ終わったら、removeFile に使う ID を返す。中身は、相手が受け取り始めてから送る。 */
@@ -457,9 +460,9 @@ export class Room {
       get full() {
         return voice.state.full;
       },
-      request: async ({ track } = {}) => {
+      request: async ({ track, scope = "all" } = {}) => {
         if (this.#left) throw new VeinError("left", "ルームを離れた後");
-        await voice.request(track);
+        await voice.request(track, scope === "near");
         if (this.#left) throw new VeinError("left", "ルームを離れた後");
       },
       release: () => voice.release(),
@@ -541,7 +544,7 @@ export class Room {
     this.#voice = new Voice(me.nodeId, {
       onMic: (state) => this.#emit("mic", state),
       onChange: () => this.#updateSpeakers(),
-      setTrack: (track) => this.#mesh?.setMic(track),
+      setTrack: (track, to) => this.#mesh?.setMic(track, to),
       requestMic: (on) => this.#mesh.requestMic(on),
       openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
     });

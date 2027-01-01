@@ -157,9 +157,14 @@ export class PeerLink {
   }
 
   setMic(track: MediaStreamTrack | null): void {
+    if (track === this.#mic) return;
     this.#mic = track;
+    this.#sendMic();
+  }
+
+  #sendMic(): void {
     // 閉じる途中の接続では失敗する。
-    this.#audio?.sender.replaceTrack(track).catch(() => {});
+    this.#audio?.sender.replaceTrack(this.#mic).catch(() => {});
   }
 
   /** ピアリレーの音声の通り道を作る。繋がった後でも、接続をやり直さずに足せる。 */
@@ -224,7 +229,7 @@ export class PeerLink {
     this.#audio = audio;
     // マイクが入ったと知らされるまでは、届いても鳴らさない。
     audio.receiver.track.enabled = false;
-    this.setMic(this.#mic);
+    this.#sendMic();
   }
 
   #receiveProbe(data: string): void {

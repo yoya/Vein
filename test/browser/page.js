@@ -584,6 +584,33 @@ const tests = {
     return `遅れ ${delays.map(Math.round)} ミリ秒`;
   },
 
+  async "ピアリレー：近くの人にだけ話す声は、互いに選んだ人の間でだけ聞こえ、枠を使わず何組でも同時に話せる"() {
+    const names = [..."ABCDE"];
+    const { rooms } = await openRooms(names, TYPES, { supernode: config.crowded });
+    const [a, b, c, d, e] = rooms.map(hearAll);
+    const id = (...list) => list.map((r) => r.nodeId);
+    await until("ピアリレーに切り替わる", () => rooms.every((r) => !r.mic.full));
+    // E は誰も選んでいない。A から声が来ても、鳴らさない。
+    a.setNear(id(b, e));
+    b.setNear(id(a));
+    c.setNear(id(d));
+    d.setNear(id(c));
+    const pitch = { A: 600, B: 1500, C: 2400, E: 3300 };
+    const tracks = Object.fromEntries(Object.entries(pitch).map(([name, f]) => [name, tone(f).track]));
+    for (const [room, name] of [[a, "A"], [b, "B"], [c, "C"]]) await room.mic.request({ track: tracks[name], scope: "near" });
+    await until("2 組が、枠の 2 人を超えて同時に話せる", () => b.ears.A?.hears(600) && a.ears.B?.hears(1500) && d.ears.C?.hears(2400));
+    await sleep(500);
+    check([a, b, c, d, e].map((r) => r.speaking).join("|") === "B|A||C|", `聞こえる人が違う: ${rooms.map((r) => r.speaking).join("|")}`);
+    check(!e.mic.full, "枠を使った");
+    await e.mic.request({ track: tracks.E });
+    await until("全員に話す声は、選んでいない人にも届く", () => [a, b, c, d].every((r) => r.ears.E?.hears(3300)));
+    a.setNear(id(e));
+    await until("選ばなくなると、互いに聞こえなくなる", () => b.speaking === "E" && a.speaking === "E" && b.ears.A.silent());
+    await a.mic.request({ scope: "all" });
+    await until("そのまま、全員に話すように替えられる", () => [b, c, d, e].every((r) => r.ears.A?.hears(600)));
+    for (const r of rooms) r.leave();
+  },
+
   async "ピアリレー：Chrome の 7 人と WebKit の 1 人の間で、文字と声が互いに届く"() {
     if (!config.both) return "ブラウザが 1 種類なので省略";
     const webkit = config.engine === "webkit";

@@ -1,6 +1,7 @@
 // ルームの音声。設計は docs/DESIGN.md の 8 章。
 // 全員が直接繋がるルームでは、WebRTC の音声の通り道を使う。接続のときに 1 本用意し、マイクの入り切りでは接続をやり直さない。
 // ピアリレーのルームでは、発言の枠を得てから、relay-voice.ts で送る。
+// 近くの人にだけ話すときは、どちらのルームでも、直接の接続にある WebRTC の音声の通り道を使う。枠は要らない。
 
 import { VeinError } from "../protocol/errors.ts";
 import type { Peer } from "../protocol/identity.ts";
@@ -22,8 +23,8 @@ export interface VoiceEvents {
   onMic(state: MicState): void;
   /** 誰かの声が届くようになったか、届かなくなった。 */
   onChange(): void;
-  /** 全員直接のルームで、すべての相手に送る音声を差し替える。 */
-  setTrack(track: MediaStreamTrack | null): void;
+  /** WebRTC の通り道で送る音声を差し替える。to を省くと、直接繋がっているすべての相手に送る。 */
+  setTrack(track: MediaStreamTrack | null, to?: ReadonlySet<string>): void;
   /** 話したいか、やめたかを、スーパーノードに伝える。 */
   requestMic(on: boolean): void;
   openRelay(): RelayVoice;
@@ -52,6 +53,9 @@ export class Voice {
   /** 一度ピアリレーになったら、少人数に戻っても残しておく。 */
   #relay: RelayVoice | undefined;
   #track: MediaStreamTrack | undefined;
+  /** 近くの人にだけ話すか。 */
+  #nearOnly = false;
+  #near: ReadonlySet<string> = new Set();
   /** Vein が開いたマイクなら、止めるのも Vein。 */
   #owned = false;
   /** 許可を待つ間に止められたことを知るため、頼むか止めるたびに増やす。 */
@@ -70,13 +74,22 @@ export class Voice {
   }
 
   /** track を渡さなければ、利用者に許可を求めてマイクを開く。順番が来て話し始めるまで待つ。 */
-  async request(track?: MediaStreamTrack): Promise<void> {
-    if (track || !this.#track) await this.#open(track);
+  async request(track?: MediaStreamTrack, nearOnly = false): Promise<void> {
+    if (track || !this.#track) await this.#open(track, nearOnly);
+    else if (nearOnly !== this.#nearOnly) {
+      if (!nearOnly) this.#checkRelay();
+      this.#start(nearOnly);
+    }
     if (this.#track && !this.#state.on) await new Promise<void>((resolve) => this.#settled.push(resolve));
   }
 
-  async #open(track?: MediaStreamTrack): Promise<void> {
+  /** 全員に話すには、ピアリレーの声を送れるブラウザが要る。 */
+  #checkRelay(): void {
     if (this.#mode.relaying && !RelayVoice.supported) throw notSupported();
+  }
+
+  async #open(track: MediaStreamTrack | undefined, nearOnly: boolean): Promise<void> {
+    if (!nearOnly) this.#checkRelay();
     const turn = ++this.#turn;
     const opened = track ?? (await openMicrophone());
     if (turn !== this.#turn) {
@@ -93,7 +106,12 @@ export class Voice {
     opened.addEventListener("ended", () => {
       if (this.#track === opened) this.release();
     });
-    this.#events.requestMic(true);
+    this.#start(nearOnly);
+  }
+
+  #start(nearOnly: boolean): void {
+    this.#nearOnly = nearOnly;
+    this.#events.requestMic(!nearOnly);
     this.#update();
   }
 
@@ -124,7 +142,7 @@ export class Voice {
     if (changed) this.#speakers = this.#waiting = []; // 続けて、スーパーノードから届く。
     if (mode.relaying) for (const [nodeId, line] of this.#lines) this.#openRelayLine(nodeId, line);
     this.#relay?.setRole(this.#speakers, mode.forward, mode.peers);
-    if (mode.relaying && this.#track && !RelayVoice.supported) return this.release();
+    if (mode.relaying && this.#track && !this.#nearOnly && !RelayVoice.supported) return this.release();
     this.#update();
     if (changed) this.#events.onChange();
   }
@@ -135,6 +153,12 @@ export class Voice {
     this.#waiting = waiting;
     this.#limit = limit;
     this.#relay!.setRole(speakers, this.#mode.forward, this.#mode.peers);
+    this.#update();
+    this.#events.onChange();
+  }
+
+  setNear(nodeIds: string[]): void {
+    this.#near = new Set(nodeIds);
     this.#update();
     this.#events.onChange();
   }
@@ -171,11 +195,15 @@ export class Voice {
     this.#events.onChange();
   }
 
-  /** マイクを入れている相手の音声。 */
+  /**
+   * マイクを入れている相手の音声。
+   * ピアリレーのルームで直接届く声は、自分も近くの人に選んだ相手の分だけを鳴らす。枠を通さずに、全員へ話しかけるのを防ぐ。
+   */
   stream(nodeId: string): MediaStream | undefined {
-    if (this.#mode.relaying) return this.#relay!.stream(nodeId);
+    const { relaying } = this.#mode;
+    const relayed = relaying ? this.#relay!.stream(nodeId) : undefined;
     const line = this.#lines.get(nodeId);
-    return line?.on ? line.stream : undefined;
+    return relayed ?? (line?.on && (!relaying || this.#near.has(nodeId)) ? line.stream : undefined);
   }
 
   tick(): void {
@@ -192,11 +220,13 @@ export class Voice {
   #update(): void {
     const { relaying } = this.#mode;
     const track = this.#track ?? null;
-    const on = track !== null && (!relaying || this.#speakers.includes(this.#me));
-    const waiting = track ? this.#waiting.indexOf(this.#me) + 1 : 0;
+    const near = this.#nearOnly;
+    const on = track !== null && (near || !relaying || this.#speakers.includes(this.#me));
+    const waiting = track && !near ? this.#waiting.indexOf(this.#me) + 1 : 0;
     const full = relaying && this.#speakers.length >= this.#limit;
-    this.#events.setTrack(relaying ? null : track);
-    this.#relay?.talk(relaying && on ? track : null);
+    if (near) this.#events.setTrack(track, this.#near);
+    else this.#events.setTrack(relaying ? null : track);
+    this.#relay?.talk(relaying && on && !near ? track : null);
     // 枠があるかどうかは、まだスーパーノードから届いていない。
     if (track && !on && waiting === 0) return;
     const before = this.#state;
@@ -208,8 +238,8 @@ export class Voice {
 
   /** 送信待ちが多くて送れなければ、次の tick でまた送る。 */
   #tell(): void {
-    const on = this.#state.on && !this.#mode.relaying;
-    for (const line of this.#lines.values()) {
+    for (const [nodeId, line] of this.#lines) {
+      const on = this.#state.on && (this.#nearOnly ? this.#near.has(nodeId) : !this.#mode.relaying);
       if (line.told !== on && line.link.send("ctl", formatControl({ type: "mic", on }))) line.told = on;
     }
   }
