@@ -10,11 +10,20 @@
   #scene { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline-offset: -3px; }
   #labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
   #labels > div { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; width: 14rem; margin-left: -7rem; }
+  #labels > [hidden] { display: none; }
   #labels b { max-width: 100%; padding: 0 0.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 1rem; background: #0007; color: #fff; font-size: 0.8rem; }
   #labels .talking b { background: var(--accent); color: var(--on-accent); }
   #labels p { margin: 0 0 0.3rem; padding: 0.4rem 0.8rem; max-height: 6.5rem; overflow: hidden; overflow-wrap: anywhere; border-radius: var(--round); background: var(--card); box-shadow: 0 0.2rem 0.6rem #0003; font-size: 0.9rem; }
   #labels p:empty, #labels b:empty { display: none; }
-  #map { position: absolute; top: 0.5rem; right: 0.5rem; width: 7rem; height: 7rem; pointer-events: none; }
+  #map { position: absolute; top: 0.5rem; right: 0.5rem; width: 9rem; padding: 0; overflow: hidden; border: 2px solid #fffc; border-radius: 50%; box-shadow: 0 0.2rem 0.6rem #0003; }
+  #map canvas { display: block; width: 100%; aspect-ratio: 1; }
+  #map span { display: none; padding: 0.3rem; background: var(--card); font-size: 0.8rem; }
+  #map.open { left: 0; right: 0; width: min(36rem, 100% - 1rem, 100dvh - 19rem); margin: auto; border-radius: var(--round); }
+  #map.open span { display: block; }
+  #map i { display: inline-block; width: 0.7em; height: 0.7em; margin: 0 0.2em 0 0.7em; border: 1px solid #345; border-radius: 50%; }
+  #map .me { background: #ffd43b; }
+  #map .close { background: #1f9d63; }
+  #map .far { background: #fff; }
   #stick { position: absolute; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; background: #0002; border: 2px solid #fff8; pointer-events: none; }
   #stick::after { content: ""; position: absolute; inset: 2rem; border-radius: 50%; background: #fffc; transform: translate(var(--x), var(--y)); }
   #panel { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); pointer-events: none; }
@@ -28,13 +37,12 @@
   #near:empty { display: none; }
   #say { display: flex; gap: 0.5rem; }
   #say input { flex: 1; min-width: 0; max-width: 32rem; }
-  @media (max-width: 40rem) { #map { width: 5rem; height: 5rem; } #log { max-height: 5rem; } #tools button, #tools label { padding: 0.35rem 0.7rem; } }
+  @media (max-width: 40rem) { #map:not(.open) { width: 6rem; } #log { max-height: 5rem; } #tools button, #tools label { padding: 0.35rem 0.7rem; } }
 </style>
 <header></header>
 <div id="view">
   <canvas id="scene" tabindex="0" aria-label="3D の町。矢印キーか WASD で歩き、ドラッグで見回す"></canvas>
   <div id="labels"></div>
-  <canvas id="map" width="224" height="224" aria-label="地図"></canvas>
   <div id="stick" hidden></div>
   <div id="panel">
     <div id="log" role="log"></div>
@@ -48,6 +56,10 @@
     </div>
     <form id="say"><input maxlength="500" autocomplete="off" placeholder="全員に話しかける（Enter）" aria-label="メッセージ"><button class="main">送る</button></form>
   </div>
+  <button id="map" aria-label="地図" aria-expanded="false" title="地図（M）">
+    <canvas></canvas>
+    <span><i class="me"></i>自分<i class="close"></i>近くの人<i class="far"></i>ほかの人　声は輪の中まで</span>
+  </button>
 </div>
 <script type="module" src="samples/world/world.ts"></script>
 </html>

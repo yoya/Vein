@@ -22,7 +22,13 @@ interface Solid {
 const solids: Solid[] = [];
 export const town = new Parts();
 
-const put = (shape: Shape, at: Vec, size: Vec, color: Vec, yaw = 0, glow = 0) => town.add(shape, place(at, size, yaw), color, glow);
+/** 置いたもの。地図に使う。 */
+export const plan: { shape: Shape; at: Vec; size: Vec; color: Vec; yaw: number }[] = [];
+
+const put = (shape: Shape, at: Vec, size: Vec, color: Vec, yaw = 0, glow = 0) => {
+  town.add(shape, place(at, size, yaw), color, glow);
+  plan.push({ shape, at, size, color, yaw });
+};
 /** 毎回同じ並びになる乱数。 */
 let seed = 4848;
 const random = () => {

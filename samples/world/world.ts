@@ -7,7 +7,8 @@ import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
 import { Painter, Parts } from "./draw.ts";
 import type { Vec } from "./draw.ts";
-import { RADIUS, floorAt, isInside, pushOut, town } from "./town.ts";
+import { drawMap } from "./map.ts";
+import { floorAt, isInside, pushOut, town } from "./town.ts";
 
 const POSE = "org.example.world.pose";
 /** setNear で選べる人数。 */
@@ -241,11 +242,15 @@ const KEYS: Record<string, string> = {
 addEventListener("keydown", (event) => {
   const { target, code, ctrlKey, metaKey, altKey } = event;
   const typing = target instanceof HTMLInputElement && target.type !== "range";
-  if (code === "Escape" && typing) scene.focus();
+  if (code === "Escape") {
+    if (typing) scene.focus();
+    else toggleMap(false);
+  }
   // ボタンや入力欄を使っている間は、歩かない。
   if (ctrlKey || metaKey || altKey || (target !== scene && target !== document.body)) return;
   if (KEYS[code]) keys.add(KEYS[code]!);
   else if (code === "Space") jump();
+  else if (code === "KeyM") toggleMap();
   else if (code === "Enter") get("#say input").focus();
   else return;
   event.preventDefault();
@@ -367,22 +372,16 @@ function draw(time: number): void {
   }
 }
 
-const map = get<HTMLCanvasElement>("#map").getContext("2d")!;
-function drawMap(): void {
-  const size = map.canvas.width;
-  const dot = ({ x, z }: Pose, color: string, r: number) => {
-    map.fillStyle = color;
-    map.beginPath();
-    map.arc(size / 2 + (x / RADIUS) * (size / 2 - 6), size / 2 + (z / RADIUS) * (size / 2 - 6), r, 0, Math.PI * 2);
-    map.fill();
-  };
-  map.clearRect(0, 0, size, size);
-  const center = { ...mine.pose, x: 0, z: 0 };
-  dot(center, "#0006", size / 2 - 6);
-  dot(center, "#fff3", (17 / RADIUS) * (size / 2 - 6));
-  for (const [nodeId, { avatar }] of people) dot(avatar.pose, near.includes(nodeId) ? "#7bd9ae" : "#fff", 6);
-  dot(mine.pose, "#ffd43b", 8);
+// ---- 地図 ----
+
+const map = get("#map");
+const mapCanvas = get<HTMLCanvasElement>("#map canvas");
+function toggleMap(open = !map.classList.contains("open")): void {
+  map.classList.toggle("open", open);
+  map.setAttribute("aria-expanded", String(open));
+  scene.focus(); // 開いたままでも歩ける。
 }
+map.onclick = () => toggleMap();
 
 let before = performance.now();
 function frame(time: number): void {
@@ -403,7 +402,8 @@ function frame(time: number): void {
   const covered = window.name === "vein-room" ? !frameElement?.classList.contains("shown") : document.querySelector("iframe.shown");
   if (covered) return;
   if (painter) draw(time);
-  drawMap();
+  const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
+  drawMap(mapCanvas, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks);
 }
 scene.focus();
 requestAnimationFrame(frame);

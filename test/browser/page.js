@@ -727,8 +727,20 @@ const tests = {
     const names = () => [...a.frame.contentDocument.querySelectorAll("#labels b")].map((e) => e.textContent).join();
     await until("人が現れる", () => /Bob/.test(names()) && /Far/.test(names()));
     check(a.text("#near") === "近くに誰もいません", `遠い人を選んだ: ${a.text("#near")}`);
-    const last = () => b.got("value").filter((v) => v.type === TYPE).at(-1)?.data;
+    const last = () => b.got("value").filter((v) => v.type === TYPE && v.from.name === "Alice").at(-1)?.data;
     await until("位置が届く", last);
+    await until("遠い人の名前は、画面に出さない", () => {
+      const label = [...a.frame.contentDocument.querySelectorAll("#labels > div")].find((e) => e.textContent === "Far");
+      return label.hidden && label.getClientRects().length === 0;
+    });
+    // 地図の、人がいるはずの場所の色。全体の地図の端は、中心から 66 m。
+    const map = a.find("#map canvas");
+    const colorAt = ({ x, z }) => {
+      const at = (v) => Math.round((map.width / 2) * (1 + v / 66));
+      return map.getContext("2d").getImageData(at(x), at(z), 1, 1).data.slice(0, 3).join();
+    };
+    a.find("#map").click();
+    await until("開いた地図に、自分と遠い人が出る", () => a.find("#map").getAttribute("aria-expanded") === "true" && colorAt(last()) === "255,212,59" && colorAt(at.far) === "255,255,255");
     const before = last();
     const press = (type, code) => a.find("#scene").dispatchEvent(new a.page.KeyboardEvent(type, { code, bubbles: true }));
     press("keydown", "KeyS");
@@ -738,6 +750,11 @@ const tests = {
     const { x, z } = last();
     at.b = pose(x * 1.1, z * 1.1);
     await until("近づいた人だけを選ぶ", () => a.text("#near") === "近くに 1 人");
+    at.b = pose(x * 1.8, z * 1.8);
+    await until("近くの人は、地図で色が変わる", () => colorAt(at.b) === "31,157,99");
+    a.find("#scene").dispatchEvent(new a.page.KeyboardEvent("keydown", { code: "KeyM", bubbles: true }));
+    check(a.find("#map").getAttribute("aria-expanded") === "false", "M キーで地図を閉じられない");
+    at.b = pose(x * 1.1, z * 1.1);
     b.setNear(b.members.filter((m) => m.name === "Alice").map((m) => m.nodeId));
     hearAll(b);
     hearAll(far);
