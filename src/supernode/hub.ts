@@ -63,7 +63,7 @@ export const STANDING_ROOM = "みんなの広場";
 export const PUBLIC_ROOM_LIMITS: PublicRoomLimits = {
   roomMembers: 50,
   list: true,
-  perIp: { connections: 5, joinsPerMinute: 10, listed: 3 },
+  perIp: { connections: 20, joinsPerMinute: 30, listed: 3 },
   relay: { nodeRate: 1_000_000 / 8, roomRate: 10_000_000 / 8 },
 };
 
