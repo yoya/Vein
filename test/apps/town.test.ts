@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Parts } from "../../apps/world/draw.ts";
-import { drawClock, pushOut } from "../../apps/world/town.ts";
+import { drawClock, isInside, pushOut } from "../../apps/world/town.ts";
 
 /** 描いた棒の中心と、長いほうの向き。STRIDE は 20、行列は列ごと。 */
 function bars(parts: Parts): { at: number[]; along: number[] }[] {
@@ -39,6 +39,15 @@ test("街頭時計の短針は、分に合わせて少しずつ進む", () => {
 });
 
 test("街頭時計の柱は、通り抜けられない", () => {
-  const { x, z } = pushOut(8.6, 0, -8.5);
-  assert.ok(Math.hypot(x - 8.5, z + 8.5) > 0.6);
+  const { x, z } = pushOut(11.1, 0, -11);
+  assert.ok(Math.hypot(x - 11, z + 11) > 0.6);
+});
+
+test("街頭時計の頭に、カメラは入らず、始めに立つ所のカメラからも離れている", () => {
+  assert.ok(isInside(11, 4.3, -11));
+  // 始めは半径 7 m に立ち、カメラは、その 7 m 後ろの少し上。
+  const far = 7 + Math.cos(0.35) * 7;
+  for (let angle = 0; angle < Math.PI * 2; angle += 0.02) {
+    assert.ok(Math.hypot(Math.sin(angle) * far - 11, Math.cos(angle) * far + 11) > 1.9);
+  }
 });

@@ -87,7 +87,8 @@ for (let i = 0; i < 8; i++) {
 }
 
 // 街頭時計。四角い頭の 4 面に文字盤がある。針は動くので、drawClock で描く。
-const CLOCK: Vec = [8.5, 4.3, -8.5];
+// 始めに立つ所（半径 7 m）の後ろに来るカメラの、さらに外に置く。内側だと、始めから視界をふさぐことがある。
+const CLOCK: Vec = [11, 4.3, -11];
 /** 文字盤の向き。1 面は噴水を向く。 */
 const FACES = [0, 1, 2, 3].map((i) => ((i + 0.5) * Math.PI) / 2);
 const FRAME: Vec = [0.13, 0.36, 0.28];
@@ -213,5 +214,6 @@ export function pushOut(x: number, y: number, z: number): { x: number; z: number
 
 /** ものの中か。カメラが壁に入らないようにするために使う。 */
 export function isInside(x: number, y: number, z: number): boolean {
-  return y < 0.2 || solids.some((solid) => y < solid.top && solid.size > 0.5 && gap(solid, x, z) < 0.3);
+  const inClock = Math.abs(y - CLOCK[1]) < 1.4 && Math.hypot(x - CLOCK[0], z - CLOCK[2]) < 1.6;
+  return y < 0.2 || inClock || solids.some((solid) => y < solid.top && solid.size > 0.5 && gap(solid, x, z) < 0.3);
 }
