@@ -746,6 +746,21 @@ const tests = {
     press("keydown", "KeyS");
     await until("歩くと相手に伝わる", () => Math.hypot(last().x - before.x, last().z - before.z) > 2);
     press("keyup", "KeyS");
+    // Shift + 矢印は、歩かずに見回す。見ている向きは、次に歩く向きで確かめる。
+    await sleep(1300); // 遠くの人には、毎秒 1 回しか届かない。
+    const stood = last();
+    press("keydown", "ShiftLeft");
+    press("keydown", "ArrowRight");
+    await sleep(800);
+    press("keyup", "ArrowRight");
+    press("keyup", "ShiftLeft");
+    await sleep(1300);
+    check(Math.hypot(last().x - stood.x, last().z - stood.z) < 0.05, "見回したら歩いた");
+    press("keydown", "ArrowDown");
+    await until("矢印だけなら歩く", () => Math.hypot(last().x - stood.x, last().z - stood.z) > 1);
+    press("keyup", "ArrowDown");
+    const turned = Math.atan2(Math.sin(stood.yaw - last().yaw), Math.cos(stood.yaw - last().yaw)); // 右が正。
+    check(turned > 0.8 && turned < 2.6, `見る向きが変わっていない: ${turned}`);
 
     const { x, z } = last();
     at.b = pose(x * 1.1, z * 1.1);

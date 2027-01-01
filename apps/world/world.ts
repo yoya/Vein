@@ -321,10 +321,12 @@ const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let rising = 0;
 
-const KEYS: Record<string, string> = {
-  KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
-  ShiftLeft: "run", ShiftRight: "run",
-};
+const KEYS = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight"];
+/** 2 つのキーの、どちらを押しているか。-1〜1。 */
+const held = (minus: string, plus: string) => Number(keys.has(plus)) - Number(keys.has(minus));
+const isShift = () => keys.has("ShiftLeft") || keys.has("ShiftRight");
+/** 矢印キーで見回す速さ。1 秒あたりのラジアン。 */
+const TURN = 2;
 addEventListener("keydown", (event) => {
   const { target, code, ctrlKey, metaKey, altKey } = event;
   const typing = target instanceof HTMLInputElement && target.type !== "range";
@@ -334,14 +336,14 @@ addEventListener("keydown", (event) => {
   }
   // ボタンや入力欄を使っている間は、歩かない。
   if (ctrlKey || metaKey || altKey || (target !== scene && target !== document.body)) return;
-  if (KEYS[code]) keys.add(KEYS[code]!);
+  if (KEYS.includes(code)) keys.add(code);
   else if (code === "Space") jump();
   else if (code === "KeyM") toggleMap();
   else if (code === "Enter") get("#say input").focus();
   else return;
   event.preventDefault();
 });
-addEventListener("keyup", ({ code }) => keys.delete(KEYS[code]!));
+addEventListener("keyup", ({ code }) => keys.delete(code));
 addEventListener("blur", () => keys.clear());
 scene.onblur = () => keys.clear();
 
@@ -396,7 +398,7 @@ scene.onpointermove = ({ pointerId, offsetX: x, offsetY: y }) => {
     pad.style.setProperty("--y", `${stick.y * STICK}px`);
   } else {
     look.yaw -= (x - pointer.x) * 0.006;
-    look.pitch = Math.min(1.3, Math.max(-0.25, look.pitch + (y - pointer.y) * 0.005));
+    tiltTo(look.pitch + (y - pointer.y) * 0.005);
   }
   Object.assign(pointer, { x, y });
 };
@@ -414,17 +416,25 @@ scene.addEventListener("wheel", (event) => {
 
 /** 止まらずに歩いている秒数。 */
 let walked = 0;
-/** 自分を動かす。向きは、カメラから見た向き。 */
+/** 見上げすぎ、見下ろしすぎを防ぐ。 */
+const tiltTo = (pitch: number) => (look.pitch = Math.min(1.3, Math.max(-0.25, pitch)));
+/** 自分を動かす。向きは、カメラから見た向き。矢印キーは、Shift を押している間は見回すのに使う。 */
 function walk(seconds: number): void {
-  const right = Number(keys.has("right")) - Number(keys.has("left")) + stick.x;
-  const back = Number(keys.has("down")) - Number(keys.has("up")) + stick.y;
+  const [arrowX, arrowY] = [held("ArrowLeft", "ArrowRight"), held("ArrowUp", "ArrowDown")];
+  const looking = isShift();
+  if (looking) {
+    look.yaw -= arrowX * TURN * seconds;
+    tiltTo(look.pitch + arrowY * TURN * 0.6 * seconds);
+  }
+  const right = Math.sign(held("KeyA", "KeyD") + (looking ? 0 : arrowX)) + stick.x;
+  const back = Math.sign(held("KeyW", "KeyS") + (looking ? 0 : arrowY)) + stick.y;
   const tilt = Math.hypot(right, back);
   let { x, y, z, yaw, act } = mine.pose;
   if (act === "wave" && performance.now() > waveUntil) act = "";
   walked = tilt > 0.1 ? walked + seconds : 0;
   if (tilt > 0.1) {
     const pace = WALK + (HURRY - WALK) * Math.min(1, Math.max(0, (walked - HURRY_AFTER) / HURRY_IN));
-    const speed = ((keys.has("run") ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
+    const speed = ((looking ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
     ({ x, z } = land.pushOut(x + dx * speed, y, z + dz * speed));
