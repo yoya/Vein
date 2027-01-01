@@ -6,7 +6,7 @@ import type { Member } from "../../src/client/index.ts";
 import { ANIMALS, animalOf } from "./animal.ts";
 import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
-import { Painter, Parts } from "./draw.ts";
+import { Painter, Parts, STYLES } from "./draw.ts";
 import type { Vec } from "./draw.ts";
 import { LANDS, choose, isChoice, isNewer, landOf } from "./lands.ts";
 import type { Choice } from "./lands.ts";
@@ -150,6 +150,24 @@ room.on("member-join", ({ nodeId: to, types }) => {
   if (choice.n === 0 || !types.includes(LAND) || others.some((m) => m.nodeId < room.nodeId)) return;
   room.send(LAND, { ...choice, handed: true }, { to }).catch(() => {}); // 渡す前に去った。
 });
+
+// ---- 画風 ----
+
+/** 自分の画面だけの設定。 */
+const styleMenu = get<HTMLSelectElement>("#style");
+function useStyle(): void {
+  const style = STYLES.find((name) => name === styleMenu.value)!;
+  if (painter) painter.style = style;
+  view.classList.toggle("comic", style !== "plain");
+}
+const savedStyle = localStorage.getItem("style");
+if (STYLES.some((name) => name === savedStyle)) styleMenu.value = savedStyle!;
+styleMenu.onchange = () => {
+  localStorage.setItem("style", styleMenu.value);
+  useStyle();
+  scene.focus(); // すぐに歩けるように。
+};
+useStyle();
 
 // ---- 位置を送る ----
 

@@ -15,6 +15,9 @@
   #labels .talking b { background: var(--accent); color: var(--on-accent); }
   #labels p { margin: 0 0 0.3rem; padding: 0.4rem 0.8rem; max-height: 6.5rem; overflow: hidden; overflow-wrap: anywhere; border-radius: var(--round); background: var(--card); box-shadow: 0 0.2rem 0.6rem #0003; font-size: 0.9rem; }
   #labels p:empty, #labels b:empty { display: none; }
+  .comic #labels p { border: 2px solid #1a181c; border-radius: 1.2rem; background: #fffbee; color: #1a181c; box-shadow: none; font-weight: 700; }
+  .comic #labels b { border: 2px solid #1a181c; background: #fffbee; color: #1a181c; }
+  .comic #labels .talking b { background: #ffe066; }
   #map { position: absolute; top: 0.5rem; right: 0.5rem; width: 9rem; padding: 0; overflow: hidden; border: 2px solid #fffc; border-radius: 50%; box-shadow: 0 0.2rem 0.6rem #0003; }
   #map canvas { display: block; width: 100%; aspect-ratio: 1; }
   #map span { display: none; padding: 0.3rem; background: var(--card); font-size: 0.8rem; }
@@ -53,6 +56,7 @@
       <button id="dance">踊る</button>
       <button id="jump">跳ぶ</button>
       <label title="ルームの全員の地形が変わります">地形 <select id="land"></select></label>
+      <label title="自分の画面だけが変わります">画風 <select id="style"><option value="comic">漫画</option><option value="mono">白黒漫画</option><option value="plain">ふつう</option></select></label>
       <label>動物 <select id="animal"></select></label>
       <label>服の色 <input id="hue" type="range" min="0" max="359"></label>
       <span id="near" role="status"></span>
