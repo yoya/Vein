@@ -843,8 +843,8 @@ const tests = {
   async "アプリの 3D のミュージックボックス：置いた近くの人だけに、同じ所が聞こえ、BGM は小さくなり、片付けると止まる"() {
     const TYPE = "org.example.world.box";
     const { rooms: [plain], invite } = await openRooms(["Plain"], { [TYPE]: { version: 1, check: () => true } });
-    const open = async (name) => {
-      const world = await openFrame(`/world?name=${name}${invite.slice(invite.indexOf("#"))}`);
+    const open = async (name, to = invite) => {
+      const world = await openFrame(`/world?name=${name}${to.slice(to.indexOf("#"))}`);
       const { page } = world;
       await until("名前の欄が出る", () => world.find("dialog[open]"));
       const { Audio, PannerNode } = page;
@@ -900,6 +900,16 @@ const tests = {
     await sleep(500);
     check(a.text("#box") === "♪ 置く" && b.box.paused, "片付けたものが戻った");
     for (const x of [a, b, chat]) x.frame.remove();
+
+    // 公開ルームでも、「聴く」を押さずに聞こえる。BGM は押すまで鳴らない。
+    const { invite: open2 } = await openRooms(["Plain"], TYPES, { kind: "public", roomName: `箱 ${Math.random()}` });
+    const c = await open("Cat", open2);
+    choose(c.page, c.find("#music [type=file]"), [wav(c.page, "背景.wav", 40)]);
+    c.find("#box").click();
+    choose(c.page, c.find("#box-panel [type=file]"), [wav(c.page, "箱の曲.wav", 60)]);
+    await until("公開ルームでも箱は鳴る", () => !c.box.paused && c.box.duration === 60);
+    check(c.bgm.paused && c.find("#music p").textContent.includes("背景"), "公開ルームの BGM が、押す前に鳴った");
+    c.frame.remove();
   },
 
   async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {

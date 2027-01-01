@@ -15,6 +15,8 @@ export const isBoxSong = ({ mime }: Pick<IncomingFile, "mime">): boolean => mime
 const MAX_DRIFT = 150;
 /** 位置を合わせ直してから、落ち着くまで。 */
 const SETTLE = 5000;
+/** 鳴り出すまでの遅れとみなす上限（ミリ秒）。これより大きいずれは、計算機が混んで止まったものとみなす。 */
+const MAX_LEAD = 500;
 
 export const musicTypes: NonNullable<JoinOptions["types"]> = { [BGM]: { version: 1, check: isPlaylist } };
 
@@ -79,7 +81,7 @@ export class Player {
   readonly panel = document.createElement("div");
   /** 表示が変わったときに呼ぶ。 */
   onDraw = (): void => {};
-  /** 聴きたいか。公開ルームでは、見知らぬ人の曲が急に鳴らないように、押すまで鳴らさない。 */
+  /** 聴きたいか。公開ルームの BGM は、見知らぬ人の曲が急に鳴らないように、押すまで鳴らさない。箱は、自分で近づいて聴くものなので鳴らす。 */
   wanted: boolean;
   readonly #room: Room;
   readonly #isBox: boolean;
@@ -88,6 +90,8 @@ export class Player {
   #source: Source | undefined;
   #loaded: string | undefined;
   #soughtAt = 0;
+  /** 位置を変えてから鳴り出すまでの遅れ（ミリ秒）。 */
+  #lead = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #drawn = "";
   /** ほかの音に譲る割合。0〜1。 */
@@ -104,10 +108,11 @@ export class Player {
     this.#room = room;
     this.#isBox = key === "box";
     this.#empty = empty;
-    this.wanted = room.kind === "private" && localStorage.getItem(key) !== "off";
+    const remembers = this.#isBox || room.kind === "private";
+    this.wanted = remembers && localStorage.getItem(key) !== "off";
     this.#listen = button("", () => {
       this.wanted = !this.wanted;
-      if (room.kind === "private") localStorage.setItem(key, this.wanted ? "on" : "off");
+      if (remembers) localStorage.setItem(key, this.wanted ? "on" : "off");
       for (const [id, text] of states) if (!text.startsWith("受信中")) states.delete(id); // もう一度試す。
       this.update();
     });
@@ -286,8 +291,10 @@ export class Player {
     }
     const drift = audio.currentTime * 1000 - now.position;
     if (Math.abs(drift) > MAX_DRIFT && performance.now() - this.#soughtAt > SETTLE) {
+      // 鳴り出すまでに時間がかかる端末では、いつも同じだけ遅れる。次からは、その分だけ先へ動かす。
+      if (this.#soughtAt > 0 && Math.abs(drift) < MAX_LEAD) this.#lead = Math.min(MAX_LEAD, Math.max(0, this.#lead - drift));
       this.#soughtAt = performance.now();
-      audio.currentTime = now.position / 1000;
+      audio.currentTime = (now.position + this.#lead) / 1000;
     }
     if (!audio.paused || audio.ended) return;
     audio.play().catch((error: Error) => {

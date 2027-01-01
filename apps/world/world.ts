@@ -173,15 +173,32 @@ room.on("closed", () => {
 
 // ---- 声 ----
 
+/** マイクを頼んでから、使い終わるまで。 */
+let usesMic = false;
 talk.onclick = async () => {
   try {
     if (room.mic.on) room.mic.release();
-    else await room.mic.request({ scope: "near" });
+    else {
+      usesMic = true;
+      setSession();
+      await room.mic.request({ scope: "near" });
+    }
   } catch (error) {
     write(explain(error));
   }
+  usesMic = room.mic.on;
 };
-room.on("mic", ({ on }) => (talk.textContent = on ? "話すのをやめる" : "近くの人と話す"));
+room.on("mic", ({ on }) => {
+  usesMic = on;
+  talk.textContent = on ? "話すのをやめる" : "近くの人と話す";
+});
+
+/** iPhone は、消音モードのとき、AudioContext の音だけを消す。箱が鳴っている間は、音楽の再生だと伝える。そのままではマイクを使えないので、使う間は任せる。 */
+function setSession(): void {
+  const { audioSession } = navigator as { audioSession?: { type: string } };
+  const type = boxes.audible && !usesMic ? "playback" : "auto";
+  if (audioSession && audioSession.type !== type) audioSession.type = type;
+}
 
 const audio = new AudioContext();
 // ブラウザは、利用者が触れるまで音を出させない。iPhone では、電話などの後にも止まる。
@@ -277,6 +294,7 @@ get("#box-remove").onclick = () => {
 function placeBox(): void {
   const { x, y, z } = mine.pose;
   const box = boxes.listen(x, y, z);
+  setSession();
   if (box) aim(boxPlace, box.x, box.y, box.z);
   const near = atHand() !== undefined;
   const label = near ? "♪ 曲を選ぶ" : "♪ 置く";

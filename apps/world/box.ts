@@ -54,6 +54,8 @@ type Placed = Box & Source;
 
 export class Boxes {
   readonly player: Player;
+  /** 聞こえる所で鳴っているか。 */
+  audible = false;
   readonly #room: Room;
   readonly #all = new Map<string, Placed>();
 
@@ -96,8 +98,8 @@ export class Boxes {
     const far = box ? distance(box, x, y, z) : Infinity;
     const heard = far < BOX_HEARING ? box : undefined;
     this.player.follow(heard);
-    const audible = heard && this.player.wanted && this.#isPlaying(heard);
-    hushBgm(audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
+    this.audible = heard !== undefined && this.player.wanted && this.#isPlaying(heard);
+    hushBgm(this.audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
     return heard;
   }
 
