@@ -18,6 +18,10 @@ const MAX_NEAR = 8;
 const HEARING = 20;
 const NEAR = 25;
 const WALK = 5;
+/** 歩き続けたときの速さ。HURRY_AFTER 秒たってから、HURRY_IN 秒かけて上げる。 */
+const HURRY = 6.5;
+const HURRY_AFTER = 1;
+const HURRY_IN = 0.5;
 const RUN = 9;
 const GRAVITY = 20;
 /** この間、様子が届かない人は消す。ブロックした人も、届かなくなるので消える。 */
@@ -335,13 +339,17 @@ scene.addEventListener("wheel", (event) => {
 function walk(seconds: number): void {
   const right = Number(keys.has("right")) - Number(keys.has("left")) + stick.x;
   const back = Number(keys.has("down")) - Number(keys.has("up")) + stick.y;
+/** 止まらずに歩いている秒数。 */
+let walked = 0;
   const tilt = Math.hypot(right, back);
   let { x, y, z, yaw, act } = mine.pose;
   if (act === "wave" && performance.now() > waveUntil) act = "";
   if (tilt > 0.1) {
-    const speed = ((keys.has("run") ? RUN : WALK) * Math.min(1, tilt) * seconds) / tilt;
+    const pace = WALK + (HURRY - WALK) * Math.min(1, Math.max(0, (walked - HURRY_AFTER) / HURRY_IN));
+    const speed = ((keys.has("run") ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
+  walked = tilt > 0.1 ? walked + seconds : 0;
     ({ x, z } = pushOut(x + dx * speed, y, z + dz * speed));
     yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
     if (act === "dance") act = "";
