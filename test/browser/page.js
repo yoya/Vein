@@ -742,18 +742,18 @@ const tests = {
     a.find("#map").click();
     await until("開いた地図に、自分と遠い人が出る", () => a.find("#map").getAttribute("aria-expanded") === "true" && colorAt(last()) === "255,212,59" && colorAt(at.far) === "255,255,255");
     const before = last();
-    const press = (type, code) => a.find("#scene").dispatchEvent(new a.page.KeyboardEvent(type, { code, bubbles: true }));
+    const press = (type, code, altKey = false) => a.find("#scene").dispatchEvent(new a.page.KeyboardEvent(type, { code, altKey, bubbles: true }));
     press("keydown", "KeyS");
     await until("歩くと相手に伝わる", () => Math.hypot(last().x - before.x, last().z - before.z) > 2);
     press("keyup", "KeyS");
-    // Shift + 矢印は、歩かずに見回す。見ている向きは、次に歩く向きで確かめる。
+    // Option + 矢印は、歩かずに見回す。見ている向きは、次に歩く向きで確かめる。
     await sleep(1300); // 遠くの人には、毎秒 1 回しか届かない。
     const stood = last();
-    press("keydown", "ShiftLeft");
-    press("keydown", "ArrowRight");
+    press("keydown", "AltLeft");
+    press("keydown", "ArrowRight", true);
     await sleep(800);
     press("keyup", "ArrowRight");
-    press("keyup", "ShiftLeft");
+    press("keyup", "AltLeft");
     await sleep(1300);
     check(Math.hypot(last().x - stood.x, last().z - stood.z) < 0.05, "見回したら歩いた");
     press("keydown", "ArrowDown");

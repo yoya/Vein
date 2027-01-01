@@ -321,10 +321,9 @@ const keys = new Set<string>();
 const stick = { x: 0, y: 0 };
 let rising = 0;
 
-const KEYS = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight"];
+const KEYS = ["KeyW", "KeyS", "KeyA", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight"];
 /** 2 つのキーの、どちらを押しているか。-1〜1。 */
 const held = (minus: string, plus: string) => Number(keys.has(plus)) - Number(keys.has(minus));
-const isShift = () => keys.has("ShiftLeft") || keys.has("ShiftRight");
 /** 矢印キーで見回す速さ。1 秒あたりのラジアン。 */
 const TURN = 2;
 addEventListener("keydown", (event) => {
@@ -335,7 +334,8 @@ addEventListener("keydown", (event) => {
     else toggleMap(false);
   }
   // ボタンや入力欄を使っている間は、歩かない。
-  if (ctrlKey || metaKey || altKey || (target !== scene && target !== document.body)) return;
+  const looks = code.startsWith("Arrow") || code.startsWith("Alt"); // ほかの Option（Alt）+ キーは、ブラウザに任せる。
+  if (ctrlKey || metaKey || (altKey && !looks) || (target !== scene && target !== document.body)) return;
   if (KEYS.includes(code)) keys.add(code);
   else if (code === "Space") jump();
   else if (code === "KeyM") toggleMap();
@@ -418,10 +418,11 @@ scene.addEventListener("wheel", (event) => {
 let walked = 0;
 /** 見上げすぎ、見下ろしすぎを防ぐ。 */
 const tiltTo = (pitch: number) => (look.pitch = Math.min(1.3, Math.max(-0.25, pitch)));
-/** 自分を動かす。向きは、カメラから見た向き。矢印キーは、Shift を押している間は見回すのに使う。 */
+/** 自分を動かす。向きは、カメラから見た向き。矢印キーは、Option（Alt）を押している間は見回すのに使う。 */
 function walk(seconds: number): void {
   const [arrowX, arrowY] = [held("ArrowLeft", "ArrowRight"), held("ArrowUp", "ArrowDown")];
-  const looking = isShift();
+  const looking = keys.has("AltLeft") || keys.has("AltRight");
+  const running = keys.has("ShiftLeft") || keys.has("ShiftRight");
   if (looking) {
     look.yaw -= arrowX * TURN * seconds;
     tiltTo(look.pitch + arrowY * TURN * 0.6 * seconds);
@@ -434,7 +435,7 @@ function walk(seconds: number): void {
   walked = tilt > 0.1 ? walked + seconds : 0;
   if (tilt > 0.1) {
     const pace = WALK + (HURRY - WALK) * Math.min(1, Math.max(0, (walked - HURRY_AFTER) / HURRY_IN));
-    const speed = ((looking ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
+    const speed = ((running ? RUN : pace) * Math.min(1, tilt) * seconds) / tilt;
     const [c, s] = [Math.cos(look.yaw), Math.sin(look.yaw)];
     const [dx, dz] = [right * c + back * s, back * c - right * s];
     ({ x, z } = land.pushOut(x + dx * speed, y, z + dz * speed));
