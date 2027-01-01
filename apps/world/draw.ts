@@ -234,10 +234,13 @@ vec3 comic(float sun) {
   if (style == 1) {
     float gray = dot(paint.rgb, vec3(0.3, 0.59, 0.11));
     vec3 ink = clamp(mix(vec3(gray), paint.rgb, 1.25), 0.0, 1.0);
+    // 人には網点を使わない。顔に点が重なると、表情が見えにくい。
+    if (sketch < 0.5) return ink * mix(vec3(1.0), vec3(0.74, 0.7, 0.8), step(0.5, dark)) * paper;
     return mix(ink, ink * vec3(0.5, 0.46, 0.58), dots(dark)) * paper + blank * 0.3 * (1.0 - ink) * paper;
   }
   // 白黒。色の濃さも網点にする。明るい所は紙のまま、暗い所は墨で塗りつぶす。
   float gray = dot(paint.rgb, vec3(0.3, 0.59, 0.11));
+  if (sketch < 0.5) return vec3((gray < 0.2 ? 0.1 : mix(0.5, 0.97, smoothstep(0.2, 0.7, gray))) * (dark > 0.5 ? 0.82 : 1.0)) * paper;
   float cover = floor((1.0 - gray * (1.0 - dark * 0.55)) * 7.0) / 7.0 * 0.95 - 0.16;
   vec3 tone = mix(vec3(0.97), vec3(0.09, 0.08, 0.1), cover > 0.6 ? 1.0 : dots(max(cover, 0.0)));
   // 明るい所には鉛筆の筋、暗い所には塗り残し。
