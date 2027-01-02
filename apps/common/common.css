@@ -55,6 +55,8 @@ header ul:empty { display: none; }
 .music li button:first-child { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .music [aria-current] button:first-child { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .music small { color: var(--quiet); }
+/* はみ出さないよう、画面の右端にそろえる。 */
+@media (max-width: 90rem) { header #music { position: static; } #music > div { right: 0.5rem; } }
 @media (max-width: 40rem) { #music > div { inset: auto 0.5rem auto; width: auto; } }
 header li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.25rem 0.5rem; overflow-wrap: anywhere; }
 header li + li { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
