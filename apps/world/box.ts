@@ -182,8 +182,8 @@ const WOOD = mix(UMBER, VERMILION, 0.3);
 const CREAM = mix(MILK, BISCUIT, 0.4);
 const GOLD = mix(LEMON, OCHRE, 0.4);
 const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
-/** 噴き上がる音符の色。派手に見えるように、絵の具の色を主にする。 */
-const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, PINK, WISTERIA];
+/** 箱の周りを回る音符の色。 */
+const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, WISTERIA];
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -224,29 +224,29 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
   for (const at of [-0.27, -0.09, 0.09, 0.27]) put("box", [at, 0.3, 0.31], [0.09, 0.32, 0.04], GOLD, 0.2);
 }
 
-/** 看板の上から、扇のように噴き上がる音符と、光る粒。見ている人のほうを向く。 */
+/** 箱の周りを、らせんに回りながら昇る音符と、その後ろに尾を引く光の粒。音符は、見ている人のほうを向く。 */
 function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
-  const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
-  const beat = 1 + 0.16 * Math.abs(Math.sin(seconds * 5)); // 拍に合わせるように、弾む。
-  for (let i = 0; i < 12; i++) {
-    const up = (seconds * 0.24 + i / 12) % 1;
-    const size = Math.min(1, Math.sin(up * Math.PI) * 2) * (1 + up * 1.1) * beat;
-    const side = ((i * 5) % 12) / 11 - 0.5; // 続けて昇る音符を、離す。
-    const at: Vec = [side * (2 + up * 4.4) + Math.sin(seconds * 2 + i) * 0.15, 3.3 + up * 3, Math.sin(i * 2.4) * 0.3];
-    const note = multiply(base, place(at, [size, size, size], 0, 0, -side * 0.5 + Math.sin(seconds * 3 + i) * 0.3));
-    const put = (shape: Shape, at: Vec, scale: Vec) => parts.add(shape, multiply(note, place(at, scale)), NOTES[i % NOTES.length]!, 0.8);
-    const pair = i % 2 === 1; // 1 つおきに、2 つ繋がった音符。
+  const facing = Math.atan2(eye[0] - x, eye[2] - z);
+  // i 番目の音符が通る道。up は昇った割合で、上まで 2 周半する。音符が片側に固まらないように、始まりの向きをずらす。
+  const spiral = (i: number, up: number): Vec => {
+    const angle = ((i / 3) * 2 + up * 5) * Math.PI;
+    return [x + Math.sin(angle) * 1.4, y + 0.4 + up * 3.2, z + Math.cos(angle) * 1.4];
+  };
+  for (let i = 0; i < 6; i++) {
+    const up = (seconds * 0.16 + i / 6) % 1;
+    const size = Math.min(1, Math.sin(up * Math.PI) * 2.5) * 0.95;
+    const note = place(spiral(i, up), [size, size, size], facing, 0, Math.sin(seconds * 2 + i) * 0.2);
+    const put = (shape: Shape, at: Vec, scale: Vec) => parts.add(shape, multiply(note, place(at, scale)), NOTES[i]!, 0.8);
+    const pair = i % 4 > 1; // 2 つ繋がった音符も混ぜる。
     for (const at of pair ? [-0.17, 0.17] : [0]) {
       put("ball", [at, 0, 0], [0.28, 0.21, 0.16]);
       put("box", [at + 0.11, 0.25, 0], [0.06, 0.5, 0.06]);
     }
     if (pair) put("box", [0.11, 0.48, 0], [0.4, 0.11, 0.06]);
     else put("box", [0.2, 0.43, 0], [0.2, 0.11, 0.06]);
-  }
-  for (let i = 0; i < 14; i++) {
-    const up = (seconds * 0.4 + i / 14) % 1;
-    const size = 0.34 * Math.sin(up * Math.PI) * (0.6 + 0.4 * Math.sin(seconds * 11 + i * 2)); // 瞬く。
-    const side = Math.sin(i * 2.4) * (1 + up * 2.6);
-    parts.add("ball", multiply(base, place([side, 3.1 + up * 3.4, Math.cos(i * 2.4) * 0.5], [size, size, size])), NOTES[(i * 5) % NOTES.length]!, 1);
+    for (let n = 1; n <= 9; n++) {
+      const [dot, back] = [0.2 * size * (1 - n / 10), up - 0.01 - n * 0.013];
+      if (back > 0) parts.add("ball", place(spiral(i, back), [dot, dot, dot]), NOTES[i]!, 1);
+    }
   }
 }
