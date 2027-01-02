@@ -206,7 +206,7 @@ function drawFountain(parts: Parts, time: number): void {
       const turn = time * 0.9 + i / 6 + jet * 0.06;
       const f = fract(turn);
       const tint = JETS[(jet + Math.floor(turn)) % JETS.length]!; // 落ちるまで、同じ色。
-      const [out, high] = [0.3 + f * 2, lerp(2.5, 0.55, f) + 4 * f * (1 - f) * (0.45 + show * 2.6)];
+      const [out, high] = [0.3 + f * 2, lerp(2.5, 0.55, f) + 4 * f * (1 - f) * (1.15 + show * 2.6)];
       drop([Math.sin(angle) * out, high, Math.cos(angle) * out], 0.15 + show * 0.07, mix(SKY, tint, show));
     }
   }
