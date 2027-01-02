@@ -1,6 +1,6 @@
 // 街以外の地形。どれも、始めに立つ所（中心から 7 m の輪）と、その後ろのカメラの周りは空けておく。
 
-import type { Vec } from "./draw.ts";
+import type { Vec } from "./matrix.ts";
 import { Land, RADIUS } from "./land.ts";
 
 const WOOD: Vec = [0.5, 0.35, 0.23];

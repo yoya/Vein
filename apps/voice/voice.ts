@@ -1,6 +1,7 @@
 // 声を共有する。話している人が分かり、相手ごとに音量を変えられる。
 
-import { enterRoom, explain, showName } from "../common/enter.ts";
+import { enterRoom } from "../common/enter.ts";
+import { explain, showName } from "../common/ui.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const people = document.querySelector("#people")!;

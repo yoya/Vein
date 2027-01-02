@@ -1,13 +1,12 @@
 // 3D での自分の姿。どのアプリの「プロフ変更」でも選べるように、ここに置く。
 
-import { FRAME } from "./rooms.ts";
+import { outer } from "./ui.ts";
 
 /** 動物の ID と名前。形は、3D のアプリだけが持つ。コアラの ID は旧版と同じ panda。並びを変えると、姿を送らない人の見え方が変わる。 */
 export const ANIMALS = { cat: "ねこ", dog: "いぬ", rabbit: "うさぎ", bear: "くま", panda: "コアラ", fox: "きつね", penguin: "ペンギン", frog: "かえる" };
 
+/** 左の欄で開いた、ほかのルームにも一緒に伝えるために、一番外側のページで起こす。 */
 const CHANGED = "vein-avatar";
-/** 左の欄で開いた、ほかのルームにも一緒に伝える。 */
-const outer = () => (window.name === FRAME ? parent : window);
 
 /** 覚えている姿。初めてなら、くじで決めて覚える。hue は服の色で、0〜359。 */
 export function myAvatar(): { animal: string; hue: number } {

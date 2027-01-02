@@ -1,8 +1,10 @@
 // 歩き回る場所 1 つ分。置いたものから、描く形、地図、ぶつかる判定を作る。
 // 全員が同じ計算で作るので、形を送り合わなくてよい。
 
-import { Parts, place } from "./draw.ts";
-import type { Shape, Vec } from "./draw.ts";
+import { Parts } from "./draw.ts";
+import { place } from "./matrix.ts";
+import type { Shape } from "./draw.ts";
+import type { Vec } from "./matrix.ts";
 
 /** 歩ける範囲の半径。位置の検査にも使うので、どの地形でも同じにする。 */
 export const RADIUS = 58;

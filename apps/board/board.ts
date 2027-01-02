@@ -1,6 +1,7 @@
 // 線を描くホワイトボード。独自の種類のデータと、最新の値、途中から入った人への引き継ぎの例。
 
-import { enterRoom, explain, iconOf } from "../common/enter.ts";
+import { enterRoom } from "../common/enter.ts";
+import { explain, iconOf } from "../common/ui.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const COLORS = ["#222222", "#dd3333", "#2277cc"];

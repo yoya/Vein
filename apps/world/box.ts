@@ -2,12 +2,14 @@
 // 曲と時刻のそろえ方は、ルームの BGM と同じ部品を使う。
 
 import type { JoinOptions, Room } from "../../src/client/index.ts";
-import { Player, hushBgm, isGiver, sources, updatePlayers } from "../common/music.ts";
-import type { Source } from "../common/music.ts";
+import { hushBgm, isGiver } from "../common/music.ts";
+import { Player, sources, updatePlayers } from "../common/player.ts";
+import type { Source } from "../common/player.ts";
 import { isPlaylist, mergePlaylists, nowPlaying } from "../common/playlist.ts";
 import type { Playlist } from "../common/playlist.ts";
-import { multiply, place } from "./draw.ts";
-import type { Parts, Shape, Vec } from "./draw.ts";
+import { multiply, place } from "./matrix.ts";
+import type { Parts, Shape } from "./draw.ts";
+import type { Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
 
 const BOX = "org.example.world.box";
@@ -60,6 +62,10 @@ export class Boxes {
   readonly player: Player;
   /** 聞こえる所で鳴っているか。 */
   audible = false;
+  /** 出ているもの。毎コマ使うので、変わったときにだけ作り直す。 */
+  placed: Placed[] = [];
+  /** 操作できる所にあるもの。 */
+  atHand: Placed | undefined;
   readonly #room: Room;
   readonly #all = new Map<string, Placed>();
 
@@ -72,11 +78,7 @@ export class Boxes {
       this.#refresh();
     });
     room.on("member-leave", () => this.#refresh());
-  }
-
-  /** 置いてあるもの。 */
-  get placed(): Placed[] {
-    return [...this.#all.values()].filter((box) => this.#isHere(box));
+    room.on("closed", () => this.#refresh());
   }
 
   /** 置いた人がいない間は、消えたことにする。再接続の間だけいなく見えることもあるので、gone にはしない。入り直すと nodeId が変わり、もう戻らない。 */
@@ -86,10 +88,9 @@ export class Boxes {
 
   /** 出ている箱だけを、曲を使うものとして数える。 */
   #refresh(): void {
-    for (const box of this.#all.values()) {
-      if (this.#isHere(box)) sources.add(box);
-      else sources.delete(box);
-    }
+    this.placed = [...this.#all.values()].filter((box) => this.#isHere(box));
+    for (const box of this.#all.values()) sources.delete(box);
+    for (const box of this.placed) sources.add(box);
     updatePlayers();
   }
 
@@ -106,17 +107,15 @@ export class Boxes {
     this.#send(box);
   }
 
-  /** 操作できる所にある、一番近いもの。 */
-  within(x: number, y: number, z: number): Placed | undefined {
-    const box = this.#nearest(x, y, z);
-    return box && distance(box, x, y, z) < BOX_FULL ? box : undefined;
-  }
-
   /** 一番近い 1 台だけを鳴らす。聞こえる所になければ undefined。 */
   listen(x: number, y: number, z: number): Placed | undefined {
-    const box = this.#nearest(x, y, z);
-    const far = box ? distance(box, x, y, z) : Infinity;
-    const heard = far < BOX_HEARING ? box : undefined;
+    let heard: Placed | undefined;
+    let far = BOX_HEARING;
+    for (const box of this.placed) {
+      const distance = Math.hypot(box.x - x, box.y - y, box.z - z);
+      if (distance < far) [heard, far] = [box, distance];
+    }
+    this.atHand = far < BOX_FULL ? heard : undefined;
     this.player.follow(heard);
     this.audible = heard !== undefined && this.player.wanted && this.#isPlaying(heard);
     hushBgm(this.audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
@@ -139,10 +138,6 @@ export class Boxes {
 
   #isPlaying({ list }: Box): boolean {
     return nowPlaying(list, this.#room.now())?.paused === false;
-  }
-
-  #nearest(x: number, y: number, z: number): Placed | undefined {
-    return this.placed.sort((a, b) => distance(a, x, y, z) - distance(b, x, y, z))[0];
   }
 
   /** 受け取ったものを、持っているものと合わせる。 */
@@ -172,8 +167,6 @@ export class Boxes {
     this.#room.send(BOX, { id, x, y, z, yaw, ...(by !== undefined && { by }), ...(gone && { gone }), list }, { to }).catch(() => {}); // 自分か相手が去った。
   }
 }
-
-const distance = (box: Box, x: number, y: number, z: number) => Math.hypot(box.x - x, box.y - y, box.z - z);
 
 const WOOD: Vec = [0.62, 0.3, 0.2];
 const CREAM: Vec = [0.98, 0.92, 0.76];

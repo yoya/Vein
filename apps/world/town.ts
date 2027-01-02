@@ -1,7 +1,8 @@
 // 街。広場を家と木が囲む。
 
-import { place } from "./draw.ts";
-import type { Parts, Vec } from "./draw.ts";
+import { place } from "./matrix.ts";
+import type { Parts } from "./draw.ts";
+import type { Vec } from "./matrix.ts";
 import { Land, RADIUS, gap } from "./land.ts";
 
 const STONE: Vec = [0.86, 0.83, 0.76];

@@ -1,8 +1,9 @@
 // 人の姿と動き。位置はとびとびに届くので、次に届くころまでかけて、なめらかに動かす。
 
 import { animalOf, drawAnimal } from "./animal.ts";
-import { place } from "./draw.ts";
-import type { Parts, Vec } from "./draw.ts";
+import { place } from "./matrix.ts";
+import type { Parts } from "./draw.ts";
+import type { Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
 
 /** 全員に送る、自分の様子。 */

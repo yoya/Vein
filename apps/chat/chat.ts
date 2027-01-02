@@ -1,7 +1,10 @@
 // 文字とファイルのチャット。
 
-import { MY_ICON, button, enterRoom, explain, iconOf, isMine } from "../common/enter.ts";
-import { isBoxSong } from "../common/music.ts";
+import { enterRoom } from "../common/enter.ts";
+import { isMine } from "../common/people.ts";
+import { isBoxSong } from "../common/player.ts";
+import { MY_ICON } from "../common/profile.ts";
+import { button, explain, iconOf } from "../common/ui.ts";
 import type { Member } from "../../src/client/index.ts";
 
 const log = document.querySelector("#log")!;

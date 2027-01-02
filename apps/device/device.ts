@@ -3,9 +3,10 @@
 
 import { createPersonKey, createRoom, describeInvite, isPersonKey, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
-import { SUPERNODE, button, explain } from "../common/enter.ts";
+import { SUPERNODE } from "../common/enter.ts";
 import { DEVICES, addDevices, addMyDevice, deviceTypes, forgetPerson, loadDevices, myDeviceId } from "../common/devices.ts";
 import type { Device } from "../common/devices.ts";
+import { button, explain } from "../common/ui.ts";
 import { drawQr } from "./qr.ts";
 
 const about = document.querySelector("#about")!;

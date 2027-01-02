@@ -1,0 +1,101 @@
+// ルームにいる人の一覧。同じ人の端末は、1 人にまとめる。設計は docs/DESIGN.md の 2.5。
+
+import type { Member, Room } from "../../src/client/index.ts";
+import { button, explain, iconOf } from "./ui.ts";
+
+/** 同じブラウザのほかのタブが、直接教えてくれた nodeId。登録していなくても、確かに自分だと分かる。 */
+const myTabs = new Set<string>();
+
+/** 自分のほかの端末か、同じブラウザのほかのタブか。 */
+export function isMine(room: Room, { nodeId, person }: { nodeId?: string; person?: string }): boolean {
+  if (nodeId !== undefined && myTabs.has(nodeId)) return true;
+  // 登録する前から開いているタブでは、自分の person がない。登録した後に開いたタブの person で分かる。
+  return person !== undefined && (person === room.person || room.members.some((m) => m.person === person && myTabs.has(m.nodeId)));
+}
+
+/** 参加者を、人ごとにまとめる。端末の登録をしていない人は、1 台ごとに別の人とみなす。mine は、自分のほかの端末とタブ。 */
+export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } {
+  const people = new Map<string, Member[]>();
+  const mine: Member[] = [];
+  for (const member of room.members) {
+    if (isMine(room, member)) {
+      mine.push(member);
+      continue;
+    }
+    const id = member.person ?? member.nodeId;
+    people.set(id, [...(people.get(id) ?? []), member]);
+  }
+  return { mine, others: [...people.values()] };
+}
+
+/** 2 台以上のときだけ、台数を出す。 */
+function count(devices: number): string {
+  return devices > 1 ? `（${devices} 台）` : "";
+}
+
+/** 人数と、開くと出る一覧。ブロックと、作成者の操作もここでする。失敗の理由は report に渡す。 */
+export function peopleList(room: Room, report: (problem: string) => void): HTMLElement {
+  const people = document.createElement("details");
+  people.innerHTML = "<summary></summary><ul></ul>";
+  const blocked = new Set<string>();
+  /** 自分が作成者のとき、抜けたら引き継ぐ人。 */
+  let heir: string | undefined;
+  /** 1 人分。その人の端末すべてに、同じことをする。 */
+  const row = (person: Member[]) => {
+    const item = document.createElement("li");
+    const ids = person.map((m) => m.nodeId);
+    const name = person[0]!.name || "名前不明";
+    const isBlocked = ids.every((id) => blocked.has(id));
+    const who = document.createElement("span");
+    who.append(iconOf(person.find((m) => m.icon) ?? {}), `${name}${count(person.length)}`);
+    item.append(who, " ", button(isBlocked ? "ブロックを解除" : "ブロック", () => {
+      for (const id of ids) {
+        if (isBlocked) room.unblock(id);
+        else room.block(id);
+        if (isBlocked) blocked.delete(id);
+        else blocked.add(id);
+      }
+      show();
+    }));
+    if (ids.includes(room.owner!)) who.prepend("★ ");
+    if (room.owner === room.nodeId) {
+      const manage = (label: string, action: () => void) =>
+        button(label, () => {
+          try {
+            action();
+          } catch (error) {
+            report(explain(error));
+          }
+          show();
+        });
+      item.append(
+        manage(ids.includes(heir!) ? "引き継ぐ人" : "引き継ぐ人にする", () => {
+          heir = ids[0]!;
+          room.setHeir(heir);
+        }),
+        manage("退出させる", () => {
+          // 同じ回線の人は、自分も含めて、入り直せなくなる。
+          if (confirm(`${name} を退出させます。同じ回線からは 1 時間入れません。`)) ids.forEach((id) => room.kick(id));
+        }),
+      );
+    }
+    return item;
+  };
+  const show = () => {
+    const { mine, others } = groupPeople(room);
+    const devices = mine.length ? count(mine.length + 1) : "";
+    people.firstElementChild!.textContent = others.length ? `自分${devices}と ${others.length} 人` : `まだ自分だけ${devices}`;
+    people.lastElementChild!.replaceChildren(...others.map(row));
+  };
+  const tabs = new BroadcastChannel("vein-tabs");
+  tabs.onmessage = ({ data }) => {
+    if (myTabs.has(data)) return;
+    myTabs.add(data);
+    tabs.postMessage(room.nodeId); // 先に開いていたことを、相手にも伝える。
+    show();
+  };
+  tabs.postMessage(room.nodeId);
+  for (const event of ["member-join", "member-leave", "member-rename", "member-icon", "owner-change", "closed"] as const) room.on(event, show);
+  show();
+  return people;
+}

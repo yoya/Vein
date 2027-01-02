@@ -1,8 +1,9 @@
 // デフォルメした動物の姿。頭を大きく、体と手足を小さくする。前は z の負の向き。
 
 import type { ANIMALS } from "../common/avatar.ts";
-import { multiply, place } from "./draw.ts";
-import type { Matrix, Parts, Shape, Vec } from "./draw.ts";
+import { multiply, place } from "./matrix.ts";
+import type { Parts, Shape } from "./draw.ts";
+import type { Matrix, Vec } from "./matrix.ts";
 
 interface Look {
   fur: Vec;
