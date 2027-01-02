@@ -1,5 +1,5 @@
 // 自分のほかの端末を、同じ人として登録する。設計は docs/DESIGN.md の 2.5。
-// 登録済みの端末が、2 台だけの private room を作り、追加する端末の公開鍵を受け取って、名簿と本人の鍵を送る。
+// 登録済みの端末が、2 台だけの private room を作り、追加する端末の公開鍵を受け取って、名前と見た目、名簿と本人の鍵を送る。
 
 import { createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
@@ -8,6 +8,8 @@ import { DEVICES, deviceName, deviceTypes, forgetDevices, loadDevices, removerOf
 import type { Saved } from "../common/devices.ts";
 import { DeviceError, addDevice, adopt, createMe, createRegistry, idOf, isDeviceName, isPub, open, removeDevice, resolve, seal } from "../common/registry.ts";
 import type { Entry } from "../common/registry.ts";
+import { isLook, myLook, useLook } from "../common/profile.ts";
+import type { Look } from "../common/profile.ts";
 import { button, explain } from "../common/ui.ts";
 import { drawQr } from "./qr.ts";
 
@@ -16,13 +18,16 @@ const step = document.querySelector("#step")!;
 const alert = document.querySelector("[role=alert]")!;
 
 const DEVICE = "org.example.device";
+const LOOK = "org.example.device-look";
 const DONE = "org.example.device-done";
 const types: NonNullable<JoinOptions["types"]> = {
   [DEVICE]: { version: 1, check: (data) => isPub((data as Partial<Entry> | null)?.pub) && isDeviceName((data as Partial<Entry>).name) },
+  [LOOK]: { version: 1, check: isLook },
   [DONE]: { version: 1, check: (data) => data === true },
   ...deviceTypes,
 };
-const options: JoinOptions = { profile: { name: localStorage.getItem("name") || "名前なし", app: "org.example.device" }, types };
+// 名前は、番号を確かめてから送る。
+const options: JoinOptions = { profile: { name: "端末の登録", app: "org.example.device" }, types };
 
 addEventListener("hashchange", () => location.reload());
 if (location.hash) receive(location.hash);
@@ -134,6 +139,7 @@ async function offer(): Promise<void> {
           return touch({ me, registry: await addDevice(registry, me, device.pub, device.name) });
         });
         given = other;
+        await room.send(LOOK, myLook(new URL(SUPERNODE).host), { to: other });
         await room.send(DEVICES, await seal(saved!.registry, saved!.registry.entries.find(({ pub }) => pub === device.pub)!), { to: other });
       });
     };
@@ -156,7 +162,7 @@ function receive(invite: string): void {
     return;
   }
   // 人から送られた URL を開くと、その人の鍵を受け取り、同じ人だと名乗られてしまう。
-  about.textContent = `この端末を、QR コードを表示した端末と同じ人として登録します。QR コードや URL が自分の端末のものでない場合は、このページを閉じてください。接続先は ${host} です。`;
+  about.textContent = `この端末を、QR コードを表示した端末と同じ人として登録します。QR コードや URL が自分の端末のものでない場合は、このページを閉じてください。名前、画像、3D の姿も同じになります。接続先は ${host} です。ルームに入ると、同じルームの参加者には、お互いの IP アドレスが見えます。`;
   const isRegistered = loadDevices() !== undefined;
   if (isRegistered) {
     about.append(" この端末はすでに登録済みです。続けると、今の登録は上書きされます。");
@@ -176,14 +182,16 @@ function receive(invite: string): void {
       step.replaceChildren(Object.assign(document.createElement("p"), { id: "code", textContent: code }));
       attempt(() => room.send(DEVICE, { pub: me.pub, name: deviceName() }, { to: other }));
     });
+    let look: Look | undefined;
     room.on("message", ({ type, from, data }) => {
+      if (type === LOOK) look = data;
       if (type !== DEVICES) return;
       attempt(async () => {
         const given = await open(data, me);
         const registry = given && (await adopt(given, me));
         if (!registry) throw new DeviceError("登録の情報を確認できませんでした。もう一度やり直してください");
         await updateDevices(async () => touch({ me, registry }));
-        if (!localStorage.getItem("name")) localStorage.setItem("name", from.name);
+        if (look) useLook(host, look);
         await room.send(DONE, true, { to: from.nodeId });
         finish(room);
       });

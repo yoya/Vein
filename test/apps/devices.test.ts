@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEVICES, deviceName, loadDevices, myPerson, startDevices, updateDevices } from "../../apps/common/devices.ts";
 import type { Room } from "../../src/client/index.ts";
+import { isLook } from "../../apps/common/profile.ts";
 import { OLD_KEY_LIFE, addDevice, adopt, createMe, createRegistry, idOf, isRegistry, merge, open, removeDevice, resolve, seal } from "../../apps/common/registry.ts";
 import type { Me, Registry } from "../../apps/common/registry.ts";
 
@@ -269,6 +270,16 @@ test("削除した端末の画面が閉じていて知らせが届かなくて�
   next.show();
   assert.equal(loadDevices(), undefined);
   assert.equal(next.reloads(), 1);
+});
+
+test("形の違う名前や見た目は受け取らない", () => {
+  const look = { name: "ゆい", icon: "/9j/AAAA", animal: "fox", hue: 200 };
+  for (const good of [look, { ...look, icon: null }, { ...look, name: "" }, { ...look, hue: 0 }]) assert.ok(isLook(good));
+  const wrong = [
+    null, "x", {}, { ...look, name: "あ".repeat(65) }, { ...look, name: 1 }, { ...look, animal: "bear" }, { ...look, animal: "toString" },
+    { ...look, hue: 360 }, { ...look, hue: -1 }, { ...look, hue: "200" }, { ...look, icon: undefined }, { ...look, icon: "<svg>" }, { ...look, icon: `/9j/${"A".repeat(4000)}` },
+  ];
+  for (const bad of wrong) assert.ok(!isLook(bad), JSON.stringify(bad));
 });
 
 test("端末の名前は、機種とブラウザから決める", () => {

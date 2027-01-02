@@ -2,7 +2,7 @@
 
 import { VeinError, describeInvite } from "../../src/client/index.ts";
 import type { Room } from "../../src/client/index.ts";
-import { avatarFields } from "./avatar.ts";
+import { ANIMALS, avatarFields, myAvatar } from "./avatar.ts";
 import { askNewName, button, explain, iconOf, outer } from "./ui.ts";
 
 /** 自分のアイコンを変えたときに、このページの window で起きる。 */
@@ -32,6 +32,32 @@ export function savedName(host: string): { name: string; known: boolean } {
 export function saveName(host: string, name: string): void {
   for (const storage of [sessionStorage, localStorage]) storage.setItem("name", name);
   localStorage.setItem(`name@${host}`, name);
+}
+
+/** 端末を登録するときに、追加する端末へ渡すもの。icon は、保存している形の JPEG。 */
+export interface Look {
+  name: string;
+  icon: string | null;
+  animal: string;
+  hue: number;
+}
+
+export const myLook = (host: string): Look => ({ name: savedName(host).name, icon: localStorage.getItem("icon"), ...myAvatar() });
+
+export function isLook(data: unknown): data is Look {
+  const { name, icon, animal, hue } = (data ?? {}) as Partial<Look>;
+  return typeof name === "string" && name.length <= 64 && typeof animal === "string" && Object.hasOwn(ANIMALS, animal) &&
+    Number.isInteger(hue) && hue! >= 0 && hue! < 360 &&
+    (icon === null || (typeof icon === "string" && icon.length <= 4000 && /^\/9j\/[\w+/]+={0,2}$/.test(icon)));
+}
+
+/** 受け取ったものに替える。名前も決まるので、host に初めて繋ぐときに聞かなくなる。 */
+export function useLook(host: string, { name, icon, animal, hue }: Look): void {
+  if (name) saveName(host, name);
+  if (icon) localStorage.setItem("icon", icon);
+  else localStorage.removeItem("icon");
+  localStorage.setItem("animal", animal);
+  localStorage.setItem("hue", String(hue));
 }
 
 /** 名前、アイコン、3D の姿、端末の登録は、このボタンの中だけで変える。 */

@@ -1336,12 +1336,14 @@ const tests = {
     for (const x of [a, c]) x.frame.remove();
   },
 
-  async "アプリの端末の登録：数字を確かめてから鍵を渡し、3 台目がいれば中止する"() {
+  async "アプリの端末の登録：数字を確かめてから鍵と名前と見た目を渡し、3 台目がいれば中止する"() {
     const page = `/device?supernode=${encodeURIComponent(config.main)}`;
     const press = (d, label) => [...d.page.document.querySelectorAll("button")].find((b) => b.textContent.includes(label)).click();
+    const named = `name@${new URL(config.main).host}`;
+    const look = { name: "ゆい", [named]: "ゆい", icon: "/9j/AAAA", animal: "fox", hue: "200" };
     const begin = async () => {
       const first = await openFrame(page);
-      const stored = usePerson(first);
+      const stored = Object.assign(usePerson(first), look);
       let url;
       Object.defineProperty(first.page.navigator.clipboard, "writeText", { value: async (text) => (url = text) });
       press(first, "端末を追加");
@@ -1352,7 +1354,7 @@ const tests = {
     };
     const { first, stored, hash } = await begin();
     const second = await openFrame(`${page}${hash}`);
-    const received = usePerson(second);
+    const received = Object.assign(usePerson(second), { name: "前の名前", [named]: null, icon: null, animal: "cat", hue: "5" });
     await sleep(500);
     check(!first.find("form"), "続けるを押す前に、入った");
     press(second, "続ける");
@@ -1365,12 +1367,14 @@ const tests = {
     answer(code === "000000" ? "000001" : "000000");
     await until("違う数字を断る", () => first.text("[role=alert]").includes("番号が違います"));
     check(!stored["device-registry"] && !received["device-registry"], "数字を確かめる前に、鍵を渡した");
+    check(received.name === "前の名前" && received.animal === "cat", "数字を確かめる前に、名前か見た目を渡した");
     answer(code);
     await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録が完了しました")));
     const [giver, taker] = [stored, received].map((s) => JSON.parse(s["device-registry"]));
     check(giver.registry.key.key === taker.registry.key.key, "同じ鍵にならない");
     check(giver.me.secret !== taker.me.secret && !JSON.stringify(taker).includes(giver.me.secret), "端末ごとの鍵が分かれていない");
     check([giver, taker].every(({ registry }) => resolve(registry).devices.length === 2), "互いの一覧に載らない");
+    check(Object.entries(look).every(([key, value]) => received[key] === value), `名前か見た目が違う: ${JSON.stringify({ ...received, "device-registry": "" })}`);
     // 終わった画面を読み込み直しても、使い終わった招待でやり直さない。
     second.page.location.reload();
     await until("始めの画面に戻る", () => second.text("#step").includes("端末を追加"));
