@@ -925,6 +925,7 @@ const tests = {
     };
     check(a.place.distanceModel === "linear" && a.place.refDistance === 1.75 && a.place.maxDistance === 20, "小さくなり方が違う");
     await until("曲名の看板が、拡張子なしで出る", () => [a, b].every((w) => w.signs.includes("♪ 箱の曲")));
+    await until("置いた人のアイコンがなければ、名前の 1 文字目が出る", () => [a, b].every((w) => w.signs.includes("A")));
     check(![...a.signs, ...b.signs].some((text) => text.includes(".wav")), "看板に拡張子が出た");
     await until("置いた人のそばでは、ほぼ 100%", () => loudness(a) > 0.97); // 2.05 m 先に置く。
     await until("BGM の曲はチャットに出る", () => chat.text("#log").includes("背景.wav"));

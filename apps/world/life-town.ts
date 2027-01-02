@@ -228,7 +228,7 @@ export function startTown(land: Land, before: (parts: Parts, scene: Scene) => vo
     drawBalloon(parts, scene.time);
     drawFountain(parts, scene.time);
     // 駅の名前。広場のほうから読める。
-    parts.signs.push({ text: "まちの駅", matrix: place([0, 2.8, 46.41], [2.1, 0.56, 1], Math.PI) });
+    parts.signs.push({ picture: "まちの駅", matrix: place([0, 2.8, 46.41], [2.1, 0.56, 1], Math.PI) });
   };
   land.things = (time): Thing[] => {
     const [x, , z] = balloonAt(time);

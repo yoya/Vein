@@ -9,7 +9,7 @@ import {
   VERTEX,
 } from "./shaders.ts";
 import type { Daylight } from "./daylight.ts";
-import { drawLetters } from "./sign.ts";
+import { drawIcon, drawLetters } from "./sign.ts";
 
 export type Shape = "box" | "ball" | "tube" | "cone";
 
@@ -30,8 +30,8 @@ const CARRIED = 5;
 /** 描くものの集まり。どの形も、幅・高さ・奥行きが 1 で、中心が原点。 */
 export class Parts {
   readonly data = new Map(SHAPES.map((shape) => [shape, { numbers: new Float32Array(STRIDE * 64), count: 0 }]));
-  /** 看板の文字。動くものとして渡した分だけを描く。matrix は、幅と高さが 1 の四角の置き方。 */
-  readonly signs: { text: string; matrix: Matrix }[] = [];
+  /** 看板に貼る、文字か、人のアイコン。動くものとして渡した分だけを描く。matrix は、幅と高さが 1 の四角の置き方。 */
+  readonly signs: { picture: string | Blob; matrix: Matrix }[] = [];
 
   clear(): void {
     for (const list of this.data.values()) list.count = 0;
@@ -75,8 +75,8 @@ export class Painter {
   #backdrop!: Program;
   #bloom!: Program;
   #sign!: Program;
-  /** 今出ている看板の、文字の絵。 */
-  #letters = new Map<string, WebGLTexture>();
+  /** 今出ている看板の絵。 */
+  #letters = new Map<string | Blob, WebGLTexture>();
   #empty!: WebGLVertexArrayObject;
   #shadow!: Program;
   #target!: WebGLFramebuffer;
@@ -189,10 +189,10 @@ export class Painter {
 
   #drawSigns(eye: Vec, signs: Parts["signs"]): void {
     const gl = this.#gl;
-    for (const [text, texture] of this.#letters) {
-      if (signs.some((sign) => sign.text === text)) continue;
+    for (const [picture, texture] of this.#letters) {
+      if (signs.some((sign) => sign.picture === picture)) continue;
       gl.deleteTexture(texture);
-      this.#letters.delete(text);
+      this.#letters.delete(picture);
     }
     if (signs.length === 0) return;
     this.#sign.use();
@@ -203,9 +203,13 @@ export class Painter {
     gl.bindVertexArray(this.#empty);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    for (const { text, matrix } of signs) {
-      if (this.#letters.has(text)) gl.bindTexture(gl.TEXTURE_2D, this.#letters.get(text)!);
-      else this.#letters.set(text, this.#openLetters(text));
+    for (const { picture, matrix } of signs) {
+      if (this.#letters.has(picture)) gl.bindTexture(gl.TEXTURE_2D, this.#letters.get(picture)!);
+      else {
+        const canvas = typeof picture === "string" ? drawLetters(picture) : drawIcon(picture);
+        if (!canvas) continue;
+        this.#letters.set(picture, this.#openPicture(canvas));
+      }
       this.#sign.matrix("model", matrix);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
@@ -213,13 +217,13 @@ export class Painter {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  /** 文字の絵を送る。遠くでもちらつかないように、縮めた絵も作る。 */
-  #openLetters(text: string): WebGLTexture {
+  /** 看板の絵を送る。遠くでもちらつかないように、縮めた絵も作る。 */
+  #openPicture(canvas: HTMLCanvasElement): WebGLTexture {
     const gl = this.#gl;
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, drawLetters(text));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);

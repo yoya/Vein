@@ -113,6 +113,8 @@ export class Room {
   #voice!: Voice;
   #myName = "";
   #myIcon: Bytes | undefined;
+  /** #myIcon を Blob にしたもの。 */
+  #myPicture: Blob | undefined;
   /** 届いたアイコン。同じものには、同じ Blob を渡す。 */
   readonly #icons = new Map<string, Blob>();
   #roomId = "";
@@ -225,6 +227,11 @@ export class Room {
     return () => void handlers.delete(handler);
   }
 
+  /** 自分の名前。 */
+  get myName(): string {
+    return this.#myName;
+  }
+
   /** 自分の名前を変える。ほかの人には member-rename で伝わる。 */
   async setName(name: string): Promise<void> {
     this.#checkJoined();
@@ -234,7 +241,7 @@ export class Room {
 
   /** 自分のアイコン。縮めた後のもの。付けていなければ undefined。 */
   get icon(): Blob | undefined {
-    return this.#myIcon && toJpeg(this.#myIcon);
+    return this.#myPicture;
   }
 
   /** 自分のアイコンを変える。undefined なら外す。ほかの人には member-icon で伝わる。 */
@@ -242,6 +249,7 @@ export class Room {
     const icon = await checkIcon(image);
     this.#checkJoined();
     this.#myIcon = icon;
+    this.#myPicture = icon && toJpeg(icon);
     await this.#introduce();
   }
 
@@ -383,6 +391,7 @@ export class Room {
   async #start(invite: Invite, { profile, person, roomName, relayOnly, forward }: JoinOptions, list: boolean): Promise<void> {
     this.#myName = checkName(profile.name);
     this.#myIcon = await checkIcon(profile.icon);
+    this.#myPicture = this.#myIcon && toJpeg(this.#myIcon);
     // 誰かが setRoomName で付けた名前には、必ず負ける。
     if (invite.kind === "public") this.#roomName = { name: invite.roomName, n: 0 };
     else if (roomName !== undefined) this.#roomName = { name: normalizeRoomName(roomName), n: 0 };

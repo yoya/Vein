@@ -143,11 +143,17 @@ export class Boxes {
     for (const box of this.placed) {
       const now = nowPlaying(box.list, this.#room.now());
       drawBox(parts, box, now?.paused === false ? seconds : undefined);
-      if (now) drawSign(parts, box, signText(now, box === this.#heard ? this.player.trouble : ""), eye);
+      if (now) drawSign(parts, box, signText(now, box === this.#heard ? this.player.trouble : ""), this.#ownerOf(box), eye);
       if (now?.paused !== false) continue;
       drawNotes(parts, box, seconds, eye);
       drawRing(glass, box, seconds, eye);
     }
+  }
+
+  /** 置いた人。前の版が置いた箱では分からない。 */
+  #ownerOf({ by }: Box): { name: string; icon?: Blob } | undefined {
+    if (by === this.#room.nodeId) return { name: this.#room.myName, icon: this.#room.icon };
+    return this.#room.members.find((m) => m.nodeId === by);
   }
 
   #isPlaying({ list }: Box): boolean {
@@ -198,15 +204,22 @@ export const signText = ({ song, paused }: Now, trouble = "") => `${paused ? "�
 
 /** 看板の中心の高さ。箱の前に立つ人の名札と、重なりにくくする。 */
 const HIGH = 2.65;
-/** 箱の上の、曲名の看板。どこからでも読めるように、各自の画面で、見ている人のほうへ向ける。 */
-function drawSign(parts: Parts, { x, y, z }: Box, text: string, eye: Vec): void {
+/** 看板の上の、置いた人のアイコンの中心の高さ。 */
+const OWNER = 3.5;
+/** 箱の上の、曲名の看板と、置いた人のアイコン。アイコンを付けていない人では、名前の 1 文字目を出す。どこからでも読めるように、各自の画面で、見ている人のほうへ向ける。 */
+function drawSign(parts: Parts, { x, y, z }: Box, text: string, owner: { name: string; icon?: Blob } | undefined, eye: Vec): void {
   const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
-  const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0) => parts.add(shape, multiply(base, place(at, size)), color, glow);
+  const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0, pitch = 0) => parts.add(shape, multiply(base, place(at, size, 0, pitch)), color, glow);
   const [width, height] = SIGN_SIZE;
   put("tube", [0, 1.9, 0], [0.12, 0.9, 0.12], BLACK);
   put("box", [0, HIGH, 0], [width + 0.2, height + 0.2, 0.1], WOOD);
   put("box", [0, HIGH, 0.02], [width + 0.04, height + 0.04, 0.1], CREAM, 0.6);
-  parts.signs.push({ text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
+  parts.signs.push({ picture: text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
+  if (!owner) return;
+  put("tube", [0, OWNER, 0], [0.98, 0.1, 0.98], WOOD, 0, FRONT);
+  put("tube", [0, OWNER, 0.02], [0.84, 0.1, 0.84], CREAM, 0.6, FRONT);
+  const size: Vec = owner.icon ? [0.84, 0.84, 1] : [width * 1.5, height * 1.5, 1];
+  parts.signs.push({ picture: owner.icon ?? [...(owner.name || "?")][0]!, matrix: multiply(base, place([0, OWNER, 0.08], size)) });
 }
 
 /** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れる。 */
@@ -262,7 +275,7 @@ function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): v
       const angle = (turn * 4 + up * 5) * Math.PI;
       if (spins) return [x + Math.sin(angle) * BOX_FULL, y + 0.4 + up * 3.2, z + Math.cos(angle) * BOX_FULL];
       const side = (turn - 1 / 3) * (1.6 + up * 3) + Math.sin(seconds * 2 + i) * 0.15;
-      return [x + Math.cos(facing) * side, y + 3.3 + up * 1.8, z - Math.sin(facing) * side];
+      return [x + Math.cos(facing) * side, y + 4.1 + up * 1.8, z - Math.sin(facing) * side];
     };
     const up = (seconds * (spins ? 0.16 : 0.24) + turn) % 1;
     const size = Math.min(1, Math.sin(up * Math.PI) * 2.5) * (spins ? 0.95 : 1.15);

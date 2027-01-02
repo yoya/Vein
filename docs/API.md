@@ -310,6 +310,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ、細かい動きや声を送るときに使う |
 | `setName(name)` | 自分の名前を変える。ほかの人には `member-rename` で伝わる |
+| `myName` | 自分の名前。`setName` で変えると、変わる |
 | `icon`、`setIcon(blob)` | 自分のアイコン（縮めた後のもの）と、それを変える関数。`undefined` を渡すと外す。画像として読めなければ `invalid-data` で失敗する。ほかの人には `member-icon` で伝わる |
 | `kind`、`listed` | `"private"` か `"public"`。公開ルームの一覧に載っているか |
 | `isFirst` | 入ったとき、ほかに誰もいなかったか。ルームを作ったときと、全員が抜けたルームに入ったときに `true` |
