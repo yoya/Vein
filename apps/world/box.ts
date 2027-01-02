@@ -20,13 +20,15 @@ export const MAX_BOXES = 4;
 /** 受け取る数。同時に置かれたときと、片付けたものの分だけ多い。 */
 const MAX_KEPT = 20;
 /** この距離までは、小さくせずに聞こえる。 */
-export const BOX_FULL = 1.75;
+export const BOX_FULL = 2.625;
 /** この距離まで近づくと、曲を選べる。キャラ（頭の幅 1.15 m）の 3 人分。 */
 const BOX_REACH = 3.5;
-/** その先は小さくなり、ここで聞こえなくなる。 */
-export const BOX_HEARING = 20;
-/** 半分の大きさで聞こえる距離。距離に比例して小さくするので、真ん中になる。 */
-const BOX_HALF = (BOX_FULL + BOX_HEARING) / 2;
+/** 半分の大きさで聞こえる距離。 */
+const BOX_HALF = 5.4375;
+/** 距離に比例して小さくし、ここで聞こえなくなる。 */
+export const BOX_HEARING = BOX_HALF * 2 - BOX_FULL;
+/** 聞こえる所に着いたときに待たせないよう、この距離から曲を受け取り始める。 */
+const BOX_READY = 20;
 /** 人の中心が、箱の中心に近づける距離。 */
 const LEAST = 1;
 const MAX_Y = 30;
@@ -114,16 +116,16 @@ export class Boxes {
     this.#send(box);
   }
 
-  /** 1 台だけを鳴らす。操作できる所にあればそれ、なければ、鳴っている中で一番近いもの。聞こえる所になければ undefined。 */
+  /** 1 台だけを鳴らす。操作できる所にあればそれ、なければ、鳴っている中で一番近いもの。曲を受け取る距離になければ undefined。 */
   listen(x: number, y: number, z: number): Placed | undefined {
     const away = (box: Box) => Math.hypot(box.x - x, box.y - y, box.z - z);
-    const near = this.placed.filter((box) => away(box) < BOX_HEARING).sort((a, b) => away(a) - away(b));
+    const near = this.placed.filter((box) => away(box) < BOX_READY).sort((a, b) => away(a) - away(b));
     this.atHand = near[0] && away(near[0]) < BOX_REACH ? near[0] : undefined;
     const heard = this.atHand ?? near.find((box) => this.#isPlaying(box)) ?? near[0];
-    const far = heard ? away(heard) : BOX_HEARING;
+    const far = heard ? away(heard) : BOX_READY;
     this.player.follow(heard);
     this.#heard = heard;
-    this.audible = heard !== undefined && this.#isPlaying(heard);
+    this.audible = heard !== undefined && far < BOX_HEARING && this.#isPlaying(heard);
     hushBgm(this.audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
     return heard;
   }
@@ -195,7 +197,7 @@ const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
 /** 音符の色。回るものと湧くものが、交互に並ぶ。 */
 const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, WISTERIA];
 /** 半分の大きさで聞こえる所を回る、音符の数。 */
-const RING = 24;
+const RING = 12;
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -257,9 +259,9 @@ function drawNote(parts: Parts, note: Matrix, color: Vec, pair: boolean): void {
 /** 半分の大きさで聞こえる所を、半透明の音符が回る。 */
 function drawRing(glass: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
   for (let i = 0; i < RING; i++) {
-    const angle = (i / RING) * Math.PI * 2 + seconds * 0.2;
-    const at: Vec = [x + Math.sin(angle) * BOX_HALF, y + 1.1 + Math.sin(angle * 6 - seconds) * 0.3, z + Math.cos(angle) * BOX_HALF];
-    const note = place(at, [1.6, 1.6, 1.6], Math.atan2(eye[0] - at[0], eye[2] - at[2]), 0, Math.sin(seconds * 2 + i) * 0.2);
+    const angle = (i / RING) * Math.PI * 2 + seconds * 0.3;
+    const at: Vec = [x + Math.sin(angle) * BOX_HALF, y + 1.1 + Math.sin(angle * 3 - seconds) * 0.3, z + Math.cos(angle) * BOX_HALF];
+    const note = place(at, [1.3, 1.3, 1.3], Math.atan2(eye[0] - at[0], eye[2] - at[2]), 0, Math.sin(seconds * 2 + i) * 0.2);
     drawNote(glass, note, NOTES[i % NOTES.length]!, i % 2 === 1);
   }
 }

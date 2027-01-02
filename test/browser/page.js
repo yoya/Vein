@@ -885,6 +885,7 @@ const tests = {
       page.PannerNode = function (...args) {
         return (world.place = new PannerNode(...args)); // 声がなければ、箱の分だけ。
       };
+      page.Math.random = () => 0.1; // 全員を同じ所に立たせる。
       // 看板の文字は絵になるので、書いたときに控える。
       world.signs = [];
       const { prototype } = page.CanvasRenderingContext2D;
@@ -923,7 +924,7 @@ const tests = {
       const far = Math.hypot(place.positionX.value, place.positionY.value, place.positionZ.value);
       return 1 - Math.max(0, far - place.refDistance) / (place.maxDistance - place.refDistance);
     };
-    check(a.place.distanceModel === "linear" && a.place.refDistance === 1.75 && a.place.maxDistance === 20, "小さくなり方が違う");
+    check(a.place.distanceModel === "linear" && a.place.refDistance === 2.625 && a.place.maxDistance === 8.25, "小さくなり方が違う");
     await until("曲名の看板が、拡張子なしで出る", () => [a, b].every((w) => w.signs.includes("♪ 箱の曲")));
     await until("置いた人のアイコンがなければ、名前の 1 文字目が出る", () => [a, b].every((w) => w.signs.includes("A")));
     check(![...a.signs, ...b.signs].some((text) => text.includes(".wav")), "看板に拡張子が出た");
@@ -1018,8 +1019,8 @@ const tests = {
     // 曲のない箱のほうが近くても、離れていれば、鳴っている箱が聞こえる。
     const mine = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
     const at = (far) => ({ x: mine.x + Math.sin(mine.yaw) * far, y: mine.y, z: mine.z + Math.cos(mine.yaw) * far });
-    await plain.send(TYPE, { ...mine, ...at(12), id: "playing", by: undefined });
-    await plain.send(TYPE, { ...at(7), id: "empty", yaw: 0, list: { songs: [], gone: [] } });
+    await plain.send(TYPE, { ...mine, ...at(9), id: "playing", by: undefined });
+    await plain.send(TYPE, { ...at(6), id: "empty", yaw: 0, list: { songs: [], gone: [] } });
     await until("手元の箱を操作できる", () => a.text("#box") === "♪ 曲を選ぶ");
     await plain.send(TYPE, { ...mine, gone: true, list: { songs: [], gone: [] } });
     await until("手元の箱が消える", () => a.text("#box") === "♪ 置く");
