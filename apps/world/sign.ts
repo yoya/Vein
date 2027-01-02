@@ -26,6 +26,13 @@ export function wrap(text: string, room: number, width: (text: string) => number
   return [letters.slice(0, count).join(""), `${[...rest].slice(0, fit([...rest], "…")).join("")}…`];
 }
 
+const ruler = typeof document === "undefined" ? undefined : document.createElement("canvas").getContext("2d")!;
+/** drawLetters で書いた文字の幅（メートル）。 */
+export function lettersWidth(text: string): number {
+  ruler!.font = `800 ${LARGE}px ${FONT}`;
+  return Math.min(SIGN_SIZE[0] * 0.95, ruler!.measureText(text).width / SHARP);
+}
+
 export function drawLetters(text: string): HTMLCanvasElement {
   const [width, height] = SIGN_SIZE.map((size) => Math.round(size * SHARP)) as [number, number];
   const canvas = Object.assign(document.createElement("canvas"), { width, height });

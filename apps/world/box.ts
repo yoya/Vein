@@ -11,7 +11,7 @@ import { multiply, place } from "./matrix.ts";
 import type { Parts, Shape } from "./draw.ts";
 import type { Matrix, Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
-import { SIGN_SIZE } from "./sign.ts";
+import { SIGN_SIZE, lettersWidth } from "./sign.ts";
 import { BISCUIT, BLACK, CERULEAN, LEAF, LEMON, MILK, OCHRE, ORANGE, PINK, SAP, UMBER, VERMILION, WISTERIA, mix } from "./palette.ts";
 
 const BOX = "org.example.world.box";
@@ -206,9 +206,11 @@ export const signText = ({ song, paused }: Now, trouble = "") => `${paused ? "�
 
 /** 看板の中心の高さ。箱の前に立つ人の名札と、重なりにくくする。 */
 const HIGH = 2.65;
-/** 看板の上の、置いた人のアイコンの中心の高さ。 */
-const OWNER = 3.5;
-/** 箱の上の、曲名の看板と、置いた人のアイコン。アイコンを付けていない人では、名前の 1 文字目を出す。どこからでも読めるように、各自の画面で、見ている人のほうへ向ける。 */
+/** 看板の上の、置いた人のアイコンと名前の中心の高さ。 */
+const OWNER = 3.32;
+/** 名前の文字の、曲名に対する大きさ。 */
+const NAME = 0.7;
+/** 箱の上の、曲名の看板と、置いた人のアイコンと名前。アイコンを付けていない人では、名前だけを出す。どこからでも読めるように、各自の画面で、見ている人のほうへ向ける。 */
 function drawSign(parts: Parts, { x, y, z }: Box, text: string, owner: { name: string; icon?: Blob } | undefined, eye: Vec): void {
   const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
   const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0, pitch = 0) => parts.add(shape, multiply(base, place(at, size, 0, pitch)), color, glow);
@@ -218,10 +220,23 @@ function drawSign(parts: Parts, { x, y, z }: Box, text: string, owner: { name: s
   put("box", [0, HIGH, 0.02], [width + 0.04, height + 0.04, 0.1], CREAM, 0.6);
   parts.signs.push({ picture: text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
   if (!owner) return;
-  put("tube", [0, OWNER, 0], [0.98, 0.1, 0.98], WOOD, 0, FRONT);
-  put("tube", [0, OWNER, 0.02], [0.84, 0.1, 0.84], CREAM, 0.6, FRONT);
-  const size: Vec = owner.icon ? [0.84, 0.84, 1] : [width * 1.5, height * 1.5, 1];
-  parts.signs.push({ picture: owner.icon ?? [...(owner.name || "?")][0]!, matrix: multiply(base, place([0, OWNER, 0.08], size)) });
+  const name = owner.name || "名前不明";
+  const letters = lettersWidth(name) * NAME;
+  // アイコンと名前を合わせて、真ん中に置く。
+  const icon = owner.icon ? 0.55 : 0;
+  const left = -(icon + letters) / 2;
+  const middle = left + icon + letters / 2;
+  // 名前の板は、左の端をアイコンの後ろに入れる。
+  const plate = letters + 0.16 + icon / 2;
+  put("box", [middle - icon / 4, OWNER, 0], [plate + 0.08, 0.46, 0.1], WOOD);
+  put("box", [middle - icon / 4, OWNER, 0.02], [plate, 0.38, 0.1], CREAM, 0.6);
+  if (owner.icon) {
+    const at = left + 0.21;
+    put("tube", [at, OWNER, 0.04], [0.49, 0.1, 0.49], WOOD, 0, FRONT);
+    put("tube", [at, OWNER, 0.06], [0.42, 0.1, 0.42], CREAM, 0.6, FRONT);
+    parts.signs.push({ picture: owner.icon, matrix: multiply(base, place([at, OWNER, 0.12], [0.42, 0.42, 1])) });
+  }
+  parts.signs.push({ picture: name, matrix: multiply(base, place([middle, OWNER, 0.08], [width * NAME, height * NAME, 1])) });
 }
 
 /** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れる。 */
@@ -277,7 +292,7 @@ function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): v
       const angle = (turn * 4 + up * 5) * Math.PI;
       if (spins) return [x + Math.sin(angle) * BOX_FULL, y + 0.4 + up * 3.2, z + Math.cos(angle) * BOX_FULL];
       const side = (turn - 1 / 3) * (1.6 + up * 3) + Math.sin(seconds * 2 + i) * 0.15;
-      return [x + Math.cos(facing) * side, y + 4.1 + up * 1.8, z - Math.sin(facing) * side];
+      return [x + Math.cos(facing) * side, y + 3.8 + up * 1.8, z - Math.sin(facing) * side];
     };
     const up = (seconds * (spins ? 0.16 : 0.24) + turn) % 1;
     const size = Math.min(1, Math.sin(up * Math.PI) * 2.5) * (spins ? 0.95 : 1.15);
