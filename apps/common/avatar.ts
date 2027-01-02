@@ -3,7 +3,7 @@
 import { outer } from "./ui.ts";
 
 /** 動物の ID と名前。形は、3D のアプリだけが持つ。コアラの ID は旧版と同じ panda。並びを変えると、姿を送らない人の見え方が変わる。 */
-export const ANIMALS = { cat: "ねこ", dog: "いぬ", rabbit: "うさぎ", bear: "くま", panda: "コアラ", fox: "きつね", penguin: "ペンギン", frog: "かえる" };
+export const ANIMALS = { cat: "ねこ", dog: "いぬ", rabbit: "うさぎ", panda: "コアラ", fox: "きつね", penguin: "ペンギン", frog: "かえる" };
 
 /** 左の欄で開いた、ほかのルームにも一緒に伝えるために、一番外側のページで起こす。 */
 const CHANGED = "vein-avatar";

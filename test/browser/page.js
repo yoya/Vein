@@ -821,7 +821,7 @@ const tests = {
     check(a.page.document.querySelectorAll("#tools select, #tools input").length === 1, "個別の設定が、下の欄に残った");
     a.find("#me").click();
     const animal = a.find("dialog .profile select");
-    check(animal.options.length === 8, "動物を選べない");
+    check(animal.options.length === 7, "動物を選べない");
     for (const { value } of animal.options) {
       animal.value = value;
       animal.dispatchEvent(new a.page.Event("change"));

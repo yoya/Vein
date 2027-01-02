@@ -30,7 +30,6 @@ const LOOKS: Record<keyof typeof ANIMALS, Look> = {
   cat: { fur: WHITE, pale: WHITE, iris: [0.3, 0.55, 0.4], ears: "pointed", tail: "thin" },
   dog: { fur: [0.87, 0.7, 0.5], pale: WHITE, limbs: [0.6, 0.42, 0.28], ears: "floppy", tail: "thin" },
   rabbit: { fur: [0.96, 0.93, 0.9], pale: WHITE, iris: [0.68, 0.28, 0.36], ears: "long", tail: "puff" },
-  bear: { fur: [0.62, 0.43, 0.3], pale: [0.9, 0.77, 0.6], ears: "round", tail: "puff" },
   panda: { fur: [0.64, 0.7, 0.76], pale: WHITE, ears: "round", tail: "none" },
   fox: { fur: [0.93, 0.55, 0.25], pale: WHITE, limbs: [0.4, 0.26, 0.2], ears: "pointed", tail: "bushy" },
   penguin: { fur: [0.2, 0.23, 0.32], pale: WHITE, iris: [0.72, 0.27, 0.2], ears: "none", tail: "none" },
@@ -167,12 +166,9 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
     if (ears === "pointed") {
       add("cone", [side * 0.28, 1.5, 0], [0.32, 0.38, 0.2], cat ? (side < 0 ? CHARCOAL : GINGER) : limbs, head, 0, -side * 0.3);
       if (fine) add("cone", [side * 0.28, 1.47, -0.05], [0.19, 0.26, 0.14], PINK, head, 0, -side * 0.3);
-    } else if (koala) {
+    } else if (ears === "round") {
       add("ball", [side * 0.413, 1.31, 0.035], [0.41, 0.51, 0.26], fur, head);
       if (fine) add("ball", [side * 0.423, 1.31, -0.045], [0.29, 0.37, 0.15], pale, head);
-    } else if (ears === "round") {
-      add("ball", [side * 0.34, 1.42, 0], [0.32, 0.32, 0.18], limbs, head);
-      if (fine) add("ball", [side * 0.34, 1.41, -0.06], [0.19, 0.19, 0.1], pale, head);
     } else if (ears === "long") {
       add("ball", [side * 0.19, 1.62, 0.02], [0.21, 0.62, 0.15], limbs, head, 0, -side * 0.15);
       add("ball", [side * 0.19, 1.62, -0.04], [0.11, 0.46, 0.08], PINK, head, 0, -side * 0.15);
@@ -183,7 +179,7 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
 
   // しっぽは、付け根から後ろへ伸ばして、左右に振る。
   const root = joint([0, 0.29, 0.35], Math.sin(time * 4) * 0.35, 0);
-  if (tail === "puff") add("ball", [0, 0, 0.08], [0.22, 0.22, 0.2], id === "rabbit" ? WHITE : fur, root);
+  if (tail === "puff") add("ball", [0, 0, 0.08], [0.22, 0.22, 0.2], WHITE, root);
   if (tail === "thin") {
     add("ball", [0, 0.06, 0.16], [0.1, 0.1, 0.36], cat ? GINGER : fur, root, -0.5);
     add("ball", [0, 0.25, 0.3], [0.1, 0.36, 0.1], cat ? CHARCOAL : fur, root, 0.15);
