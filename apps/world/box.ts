@@ -25,6 +25,8 @@ export const BOX_FULL = 1.75;
 const BOX_REACH = 3.5;
 /** その先は小さくなり、ここで聞こえなくなる。 */
 export const BOX_HEARING = 20;
+/** 半分の大きさで聞こえる距離。距離に比例して小さくするので、真ん中になる。 */
+const BOX_HALF = (BOX_FULL + BOX_HEARING) / 2;
 /** 人の中心が、箱の中心に近づける距離。 */
 const LEAST = 1;
 const MAX_Y = 30;
@@ -186,8 +188,8 @@ const GOLD = mix(LEMON, OCHRE, 0.4);
 const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
 /** 音符の色。回るものと湧くものが、交互に並ぶ。 */
 const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, WISTERIA];
-/** 聞こえる範囲の端を回る、音符の数。 */
-const RING = 12;
+/** 半分の大きさで聞こえる所を回る、音符の数。 */
+const RING = 24;
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -239,17 +241,17 @@ function drawNote(parts: Parts, note: Matrix, color: Vec, pair: boolean): void {
   else put("box", [0.2, 0.43, 0], [0.2, 0.11, 0.06]);
 }
 
-/** 100% の大きさで聞こえる範囲の端を、半透明の音符が回る。 */
+/** 半分の大きさで聞こえる所を、半透明の音符が回る。 */
 function drawRing(glass: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
   for (let i = 0; i < RING; i++) {
-    const angle = (i / RING) * Math.PI * 2 + seconds * 0.8;
-    const at: Vec = [x + Math.sin(angle) * BOX_FULL, y + 0.55 + Math.sin(angle * 3 - seconds) * 0.2, z + Math.cos(angle) * BOX_FULL];
-    const note = place(at, [0.9, 0.9, 0.9], Math.atan2(eye[0] - x, eye[2] - z), 0, Math.sin(seconds * 2 + i) * 0.2);
+    const angle = (i / RING) * Math.PI * 2 + seconds * 0.2;
+    const at: Vec = [x + Math.sin(angle) * BOX_HALF, y + 1.1 + Math.sin(angle * 6 - seconds) * 0.3, z + Math.cos(angle) * BOX_HALF];
+    const note = place(at, [1.6, 1.6, 1.6], Math.atan2(eye[0] - at[0], eye[2] - at[2]), 0, Math.sin(seconds * 2 + i) * 0.2);
     drawNote(glass, note, NOTES[i % NOTES.length]!, i % 2 === 1);
   }
 }
 
-/** 音符。半分は、光の尾を引いて箱の周りをらせんに回り、半分は、看板の上から湧いて広がる。見ている人のほうを向く。 */
+/** 音符。半分は、100% の大きさで聞こえる範囲の端を、光の尾を引いてらせんに回り、半分は、看板の上から湧いて広がる。見ている人のほうを向く。 */
 function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
   const facing = Math.atan2(eye[0] - x, eye[2] - z);
   NOTES.forEach((color, i) => {
@@ -258,7 +260,7 @@ function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): v
     // 音符が通る道。up は、昇った割合。回るほうは、上まで 2 周半する。
     const path = (up: number): Vec => {
       const angle = (turn * 4 + up * 5) * Math.PI;
-      if (spins) return [x + Math.sin(angle) * 1.4, y + 0.4 + up * 3.2, z + Math.cos(angle) * 1.4];
+      if (spins) return [x + Math.sin(angle) * BOX_FULL, y + 0.4 + up * 3.2, z + Math.cos(angle) * BOX_FULL];
       const side = (turn - 1 / 3) * (1.6 + up * 3) + Math.sin(seconds * 2 + i) * 0.15;
       return [x + Math.cos(facing) * side, y + 3.3 + up * 1.8, z - Math.sin(facing) * side];
     };
