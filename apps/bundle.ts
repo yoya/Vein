@@ -12,6 +12,9 @@ const LOCAL = '"ws://127.0.0.1:4848/"';
 /** 画面の URL と、apps/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
 export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/world": "world", "/device": "device" };
 
+/** 起動したときに案内する画面の、名前と URL の末尾。 */
+export const APPS = [["チャット", ""], ["音声共有", "voice"], ["ホワイトボード", "board"], ["3D ワールド", "world"]] as const;
+
 /** 前の URL（/chat や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
 export function movedTo(url: string): string | undefined {
   if (/^\/chat(\?|$)/.test(url)) return url.replace("chat", "");

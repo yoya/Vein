@@ -5,7 +5,7 @@
 
 import { parseArgs } from "node:util";
 import { startPublic } from "../src/supernode/main-public.ts";
-import { PAGES, PAGE_HEADERS, bundleApps, movedTo } from "./bundle.ts";
+import { APPS, PAGES, PAGE_HEADERS, bundleApps, movedTo } from "./bundle.ts";
 
 const TYPES: Record<string, string> = { js: "text/javascript", css: "text/css", html: "text/html" };
 
@@ -25,6 +25,6 @@ const config = await startPublic(values.config, async ({ url }) => {
     }
   };
 });
-for (const [name, page] of [["チャット", ""], ["音声共有", "voice"], ["ホワイトボード", "board"]]) {
+for (const [name, page] of APPS) {
   console.log(`${name}: ${config.url.replace("wss:", "https:")}${page}`);
 }

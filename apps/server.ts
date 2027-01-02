@@ -6,6 +6,7 @@
 import { parseArgs } from "node:util";
 import { listenLocal } from "../src/supernode/listen.ts";
 import { pageListener } from "../test/browser/serve.ts";
+import { APPS } from "./bundle.ts";
 
 const { values } = parseArgs({
   options: {
@@ -20,6 +21,6 @@ const supernode = await listenLocal({
 });
 // 画面の既定の接続先は 4848 なので、変えたときだけ伝える。
 const query = values.port === "4848" ? "" : `?supernode=${supernode.url}`;
-for (const [name, page] of [["チャット", ""], ["音声共有", "voice"], ["ホワイトボード", "board"], ["3D ワールド", "world"]]) {
+for (const [name, page] of APPS) {
   console.log(`${name}: http://127.0.0.1:${values.port}/${page}${query}`);
 }
