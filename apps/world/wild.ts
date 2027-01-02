@@ -2,6 +2,7 @@
 
 import type { Vec } from "./matrix.ts";
 import { Land, RADIUS } from "./land.ts";
+import { startDesert, startForest, startMoon, startSnow } from "./life-wild.ts";
 
 const WOOD: Vec = [0.5, 0.35, 0.23];
 const SNOW: Vec = [0.96, 0.97, 0.99];
@@ -92,6 +93,7 @@ export function buildForest(): Land {
 
   scatter(land, 190, 2, (x, y, z, size) => pine(land, x, y, z, size, mix([0.16, 0.42, 0.27], [0.3, 0.55, 0.3], land.random())));
   scatter(land, 50, 0.8, (x, y, z, size) => rock(land, x, y, z, size * 0.6, [0.58, 0.6, 0.55]));
+  startForest(land);
   land.places.push(["池", -32, 12], ["大きな木", 28, -26]);
   return land;
 }
@@ -121,6 +123,8 @@ export function buildSnow(): Land {
   land.put("tube", [0, 14.7, -37], [0.12, 3, 0.12], WOOD);
   land.put("box", [0.75, 15.7, -37], [1.4, 0.8, 0.06], [0.85, 0.3, 0.28], 0, 0.3);
   land.solids.push({ x: 0, z: -37, size: 0.1, top: 16.2 });
+
+  startSnow(land);
 
   // 凍った湖。
   land.put("tube", [-32, -0.47, 14], [26, 1, 26], SNOW);
@@ -188,6 +192,7 @@ export function buildDesert(): Land {
 
   land.hill(-34, 10, 15, 3, 2.8, (up) => mix(sand, [0.98, 0.88, 0.66], up));
   land.hill(-12, 38, 14, 3, 2.4, (up) => mix(sand, [0.98, 0.88, 0.66], up));
+  startDesert(land);
   scatter(land, 45, 2, (x, y, z, size) => {
     // サボテン。
     const green: Vec = [0.35, 0.58, 0.36];
@@ -240,13 +245,8 @@ export function buildMoon(): Land {
     land.solids.push({ x, z, size: size + 0.3, top: 0.6 }, { x, z, size: size * 0.9, top: 0.5 + size * 0.45 }, { x, z, size: size * 0.55, top: 0.5 + size * 0.7 });
   }
 
-  // 探査車と旗。
-  land.put("box", [20, 0.85, 17], [3, 0.35, 1.7], gold);
-  land.put("box", [20.9, 1.3, 17], [0.5, 0.8, 1.2], metal);
-  land.put("tube", [18.9, 1.9, 17], [0.08, 1.9, 0.08], metal);
-  land.put("ball", [18.9, 2.9, 17], [1, 0.3, 1], metal);
-  for (const x of [18.9, 20, 21.1]) for (const z of [16, 18]) land.put("ball", [x, 0.42, z], [0.84, 0.84, 0.4], [0.3, 0.31, 0.35]);
-  land.solids.push({ x: 20, z: 17, size: 1.6, depth: 1.1, top: 1.05 });
+  // 旗。探査車は走り回るので、startMoon で描く。
+  startMoon(land);
   land.put("tube", [-17, 1.6, -8], [0.1, 3.2, 0.1], metal);
   land.put("box", [-16.2, 2.7, -8], [1.5, 0.9, 0.06], [0.13, 0.6, 0.42], 0, 0.5);
   land.solids.push({ x: -17, z: -8, size: 0.1, top: 3.2 });

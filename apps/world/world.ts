@@ -230,6 +230,7 @@ boxButton.onclick = () => {
   const { x, y, z, yaw } = mine.pose;
   const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
   const at = land.pushOut(x - s * 1.5 + c * 1.4, y, z - c * 1.5 - s * 1.4);
+  if (land.keepOff?.(at.x, at.z, 1)) return write("ここは動くものの通り道なので、置けません。少し離れてください");
   boxes.put(at.x, land.floorAt(at.x, y, at.z), at.z, Math.atan2(x - at.x, z - at.z));
   placeBox(); // すぐに曲を足せるように。
   boxPanel.hidden = false;
@@ -329,6 +330,9 @@ function walk(seconds: number): void {
     yaw += turn(yaw, Math.atan2(-dx, -dz)) * Math.min(1, seconds * 12);
     if (act === "dance") act = "";
   }
+  // 立っているだけでも、汽車などには押しのけられる。
+  const shoved = land.shove(x, y, z, room.now() / 1000);
+  if (shoved.x !== x || shoved.z !== z) ({ x, z } = land.pushOut(shoved.x, y, shoved.z));
   const floor = land.floorAt(x, y, z);
   rising -= land.gravity * seconds;
   y += rising * seconds;
@@ -359,7 +363,8 @@ function draw(time: number, everyone: Person[]): void {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
   boxes.draw(parts, time / 1000, eye);
-  land.moving?.(parts, new Date());
+  const people = everyone.map(({ avatar: { pose } }): Vec => [pose.x, pose.y, pose.z]);
+  land.moving?.(parts, { now: new Date(), time: room.now() / 1000, people, eye });
   painter!.draw({ eye, target }, parts);
 
   for (const person of everyone) {
@@ -406,7 +411,7 @@ function frame(time: number): void {
   if (covered) return;
   if (painter) draw(time, everyone);
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
-  drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks, boxes.placed);
+  drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks, boxes.placed, land.things?.(room.now() / 1000));
 }
 scene.focus();
 requestAnimationFrame(frame);

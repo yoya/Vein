@@ -2,7 +2,7 @@
 
 import type { Pose } from "./avatar.ts";
 import { RADIUS } from "./land.ts";
-import type { Land } from "./land.ts";
+import type { Land, Thing } from "./land.ts";
 
 /** 地図に出す人。 */
 export interface Mark {
@@ -44,7 +44,7 @@ function groundOf(land: Land): HTMLCanvasElement {
 }
 
 /** 地図を描く。look はカメラの向き、hearing は声が届く距離。 */
-export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[], boxes: { x: number; z: number }[]): void {
+export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me: Pose, look: number, hearing: number, marks: Mark[], boxes: { x: number; z: number }[], things: Thing[] = []): void {
   const size = canvas.clientWidth;
   const dots = Math.round(size * devicePixelRatio);
   if (canvas.width !== dots || canvas.height !== dots) canvas.width = canvas.height = dots;
@@ -82,6 +82,9 @@ export function drawMap(canvas: HTMLCanvasElement, land: Land, open: boolean, me
   disc(x, y, hearing * scale, "#ffffff2e", "#fffb");
   if (open) for (const [name, px, pz] of land.places) write(name, ...place(px, pz), "600 12px");
 
+  paint.textAlign = "center";
+  paint.font = "16px system-ui, sans-serif";
+  for (const thing of things) if (thing.mark) paint.fillText(thing.mark, place(thing.x, thing.z)[0], place(thing.x, thing.z)[1] + 6);
   for (const box of boxes) write("♪", ...place(box.x, box.z), "700 16px");
 
   for (const { pose, name, near } of marks) {

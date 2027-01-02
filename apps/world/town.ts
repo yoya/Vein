@@ -4,6 +4,7 @@ import { place } from "./matrix.ts";
 import type { Parts } from "./draw.ts";
 import type { Vec } from "./matrix.ts";
 import { Land, RADIUS, gap } from "./land.ts";
+import { buildRails, startTown } from "./life-town.ts";
 
 const STONE: Vec = [0.86, 0.83, 0.76];
 const WOOD: Vec = [0.55, 0.38, 0.25];
@@ -45,7 +46,7 @@ export function buildTown(): Land {
   const random = () => land.random();
   const between = (from: number, to: number) => land.between(from, to);
   land.places.push(["噴水", 0, 5.5], ["舞台", 0, -29], ["時計", 11, -13]);
-  land.moving = drawClock;
+  startTown(land, (parts, { now }) => drawClock(parts, now));
 
   // 海、砂浜、草地、広場、道。
   land.ground([0.93, 0.87, 0.68], [0.5, 0.74, 0.44]);
@@ -55,6 +56,8 @@ export function buildTown(): Land {
     const yaw = (i * Math.PI) / 2;
     put("box", [Math.sin(yaw) * 34, -0.485, Math.cos(yaw) * 34], [4.5, 1, 36], STONE, yaw);
   }
+
+  buildRails(land);
 
   // 噴水。
   put("tube", [0, 0.25, 0], [6, 0.5, 6], WHITE);
@@ -140,7 +143,7 @@ export function buildTown(): Land {
     const [angle, far, size] = [random() * Math.PI * 2, between(19, RADIUS - 2), between(0.8, 1.4)];
     const [x, z] = [Math.sin(angle) * far, Math.cos(angle) * far];
     const [round, shade] = [random() < 0.55, between(0.85, 1.1)];
-    if (Math.min(Math.abs(x), Math.abs(z)) < 4.5 || solids.some((s) => gap(s, x, z) < 1.8)) continue;
+    if (Math.min(Math.abs(x), Math.abs(z)) < 4.5 || land.keepOff!(x, z, 1.2) || solids.some((s) => gap(s, x, z) < 1.8)) continue;
     put("tube", [x, 1.1 * size, z], [0.4 * size, 2.2 * size, 0.4 * size], WOOD);
     if (round) {
       const leaf: Vec = [0.33 * shade, 0.62 * shade, 0.34 * shade];

@@ -4,6 +4,7 @@
 import { Parts } from "./draw.ts";
 import { place } from "./matrix.ts";
 import type { Shape } from "./draw.ts";
+import type { Scene } from "./life.ts";
 import type { Vec } from "./matrix.ts";
 
 /** 歩ける範囲の半径。位置の検査にも使うので、どの地形でも同じにする。 */
@@ -27,6 +28,19 @@ export interface Solid {
   hill?: boolean;
 }
 
+/** 自分で動くもの。人は通り抜けられず、押しのけられる。 */
+export interface Thing {
+  x: number;
+  /** 足元の高さ。 */
+  y: number;
+  z: number;
+  /** 半径。0 なら、ぶつからない。 */
+  size: number;
+  top: number;
+  /** 地図に出す絵文字。 */
+  mark?: string;
+}
+
 export class Land {
   readonly parts = new Parts();
   /** 置いたもの。地図に使う。 */
@@ -37,7 +51,11 @@ export class Land {
   /** 地図に書く名前。 */
   readonly places: (readonly [name: string, x: number, z: number])[] = [];
   /** 動くものを描く。 */
-  moving?: (parts: Parts, now: Date) => void;
+  moving?: (parts: Parts, scene: Scene) => void;
+  /** その時刻（秒）に、動くものがある所。 */
+  things?: (time: number) => Thing[];
+  /** 動くものの通り道か。ここには、木や箱を置かない。 */
+  keepOff?: (x: number, z: number, margin: number) => boolean;
   sky: Vec = [0.72, 0.87, 0.93];
   /** 歩ける範囲の外の色。 */
   sea: Vec = [0.35, 0.68, 0.74];
@@ -79,9 +97,9 @@ export class Land {
     }
   }
 
-  /** 丘の段を除き、margin より近くに何もないか。 */
+  /** 丘の段を除き、margin より近くに何もなく、動くものも通らないか。 */
   isFree(x: number, z: number, margin: number): boolean {
-    return !this.solids.some((solid) => !solid.hill && gap(solid, x, z) < margin);
+    return !this.keepOff?.(x, z, margin) && !this.solids.some((solid) => !solid.hill && gap(solid, x, z) < margin);
   }
 
   /** y の高さにいる人の、足元の高さ。 */
@@ -107,6 +125,18 @@ export class Land {
     }
     const far = Math.hypot(x, z);
     return far > RADIUS ? { x: (x / far) * RADIUS, z: (z / far) * RADIUS } : { x, z };
+  }
+
+  /** 動くものに押しのけられた場所。 */
+  shove(x: number, y: number, z: number, time: number): { x: number; z: number } {
+    for (const thing of this.things?.(time) ?? []) {
+      if (thing.size === 0 || y >= thing.top || y < thing.y - 1.5) continue;
+      const [dx, dz] = [x - thing.x || 0.001, z - thing.z];
+      const far = Math.hypot(dx, dz);
+      const reach = thing.size + BODY;
+      if (far < reach) [x, z] = [thing.x + (dx / far) * reach, thing.z + (dz / far) * reach];
+    }
+    return { x, z };
   }
 
   /** ものの中か。カメラが壁に入らないようにするために使う。 */
