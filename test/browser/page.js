@@ -6,6 +6,7 @@ import { VeinError, createPersonKey, createRoom, describeInvite, joinRoom, listR
 import { createIdentity, readPeer } from "/src/protocol/identity.ts";
 import { createRoomKey, openPrivateRoom } from "/src/protocol/room.ts";
 import { formatInvite } from "/src/protocol/invite.ts";
+import { addDevice, createMe, createRegistry, idOf, removeDevice, resolve } from "/apps/common/registry.ts";
 
 const config = await (await fetch("/config")).json();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -240,7 +241,7 @@ const myName = (app) => app.find("#me")?.title.split(" として")[0];
 
 /** 枠の中での保存を、枠の中だけに閉じ込め、本人の鍵を差し替える。保存先は、並んで動くほかの試験と共通なので。 */
 function usePerson({ page }, person = null) {
-  const stored = { person, devices: null, "device-id": null, "person-removed": null };
+  const stored = { person, devices: null, "device-id": null, "person-removed": null, "device-registry": null };
   const { getItem } = page.Storage.prototype;
   page.Storage.prototype.removeItem = (key) => void (stored[key] = null);
   page.Storage.prototype.getItem = function (key) { return key in stored ? stored[key] : getItem.call(this, key); };
@@ -1343,7 +1344,7 @@ const tests = {
       const stored = usePerson(first);
       let url;
       Object.defineProperty(first.page.navigator.clipboard, "writeText", { value: async (text) => (url = text) });
-      press(first, "端末を足す");
+      press(first, "端末を追加");
       await until("QR コードが出る", () => first.find("canvas"));
       press(first, "URL をコピー");
       await until("URL をコピーする", () => url);
@@ -1362,82 +1363,116 @@ const tests = {
       first.find("form").requestSubmit();
     };
     answer(code === "000000" ? "000001" : "000000");
-    await until("違う数字を断る", () => first.text("[role=alert]").includes("数字が違います"));
-    check(!stored.person && !received.person, "数字を確かめる前に、鍵を渡した");
+    await until("違う数字を断る", () => first.text("[role=alert]").includes("番号が違います"));
+    check(!stored["device-registry"] && !received["device-registry"], "数字を確かめる前に、鍵を渡した");
     answer(code);
-    await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録しました")));
-    check(stored.person && stored.person === received.person, "同じ鍵にならない");
-    const ids = [stored, received].map((s) => JSON.parse(s.devices).map((d) => d.id).sort().join());
-    check(ids[0] === ids[1] && ids[0].split(",").length === 2, `互いの一覧に載らない: ${ids}`);
+    await until("登録が終わる", () => [first, second].every((d) => d.text("#about").startsWith("登録が完了しました")));
+    const [giver, taker] = [stored, received].map((s) => JSON.parse(s["device-registry"]));
+    check(giver.registry.key.key === taker.registry.key.key, "同じ鍵にならない");
+    check(giver.me.secret !== taker.me.secret && !JSON.stringify(taker).includes(giver.me.secret), "端末ごとの鍵が分かれていない");
+    check([giver, taker].every(({ registry }) => resolve(registry).devices.length === 2), "互いの一覧に載らない");
     // 終わった画面を読み込み直しても、使い終わった招待でやり直さない。
     second.page.location.reload();
-    await until("始めの画面に戻る", () => second.text("#step").includes("端末を足す"));
+    await until("始めの画面に戻る", () => second.text("#step").includes("端末を追加"));
     await sleep(1500); // 元の端末は、最後の知らせを待って 1 秒後に離れる。
     const late = await openFrame(`${page}${hash}`);
     press(late, "続ける");
-    await until("使い終わった URL だと分かる", () => late.text("[role=alert]").includes("URL を出した端末がいません"));
+    await until("使い終わった URL だと分かる", () => late.text("[role=alert]").includes("QR コードを表示した端末に接続できません"));
     for (const d of [first, second, late]) d.frame.remove();
 
     const again = await begin();
     const options = { profile: { name: "盗み見", app: "org.example.test" } };
     all.push(await joinRoom(again.hash, options), await joinRoom(again.hash, options));
-    await until("中止する", () => again.first.text("[role=alert]").includes("ほかにも開いた端末がある"));
-    check(!again.first.find("form") && !again.stored.person, "中止した後も、鍵を渡せる");
+    await until("中止する", () => again.first.text("[role=alert]").includes("ほかの端末からも接続があった"));
+    check(!again.first.find("form") && !again.stored["device-registry"], "中止した後も、鍵を渡せる");
     again.first.frame.remove();
   },
 
-  async "アプリの端末の一覧：同じルームで出会うと載り、削除すると、その端末が登録を消して別の人になる"() {
-    const person = createPersonKey();
+  async "アプリの端末の削除：本人の鍵が新しくなり、残した端末だけに伝わる。失くした端末は別の人になる"() {
     const { invite: hash } = await openRooms(["Plain"]);
-    const a = await openChat("Ann", hash);
-    const pc = usePerson(a, person);
-    await enter(a);
-    const b = await openChat("Ann", hash);
-    const phone = usePerson(b, person);
-    await enter(b);
-    // 鍵の違う人には、伝えない。
+    const [pc, phone, tablet] = await Promise.all([createMe(), createMe(), createMe()]);
+    let registry = await createRegistry(pc, "PC");
+    registry = await addDevice(registry, pc, phone.pub, "電話");
+    registry = await addDevice(registry, pc, tablet.pub, "タブレット");
+    const devices = [];
+    for (const me of [pc, phone, tablet]) {
+      const chat = await openChat("Ann", hash);
+      const stored = usePerson(chat);
+      stored["device-registry"] = JSON.stringify({ me, registry });
+      await enter(chat);
+      devices.push({ chat, stored, read: () => JSON.parse(stored["device-registry"]) });
+    }
+    const [a, b, c] = devices;
+    await until("3 台が 1 人にまとまる", () => devices.every(({ chat }) => chat.text("summary") === "自分（3 台）とほか 1 人"));
+    // 鍵の違う人にも届く形で見ても、開けるものは送らない。
     const other = await joinRoom(hash, {
-      profile: { name: "Other", app: "org.example.test" }, person: createPersonKey(), types: { "org.example.devices": { version: 1, check: () => true } },
+      profile: { name: "Other", app: "org.example.test" }, person: createPersonKey(), types: { "org.example.devices.sealed": { version: 1, check: () => true } },
     });
     all.push(other);
     const leaked = [];
-    other.on("message", ({ type }) => type === "org.example.devices" && leaked.push(type));
-    const list = (s) => JSON.parse(s.devices ?? "[]");
-    await until("互いに載る", () => list(pc).length === 2 && list(phone).length === 2);
-    // 違う人が送った削除は、聞かない。
-    await other.send("org.example.devices", list(phone).map((d) => ({ ...d, removed: true })));
-    await sleep(500);
-    check(pc.person && phone.person && !list(pc).some((d) => d.removed), "違う人の削除を聞いた");
+    other.on("message", ({ type }) => type === "org.example.devices.sealed" && leaked.push(type));
 
-    // 登録の画面は別のタブなので、storage イベントで伝わる。
-    pc.devices = JSON.stringify(list(pc).map((d) => (d.id === phone["device-id"] ? { ...d, removed: true } : d)));
-    const removedId = phone["device-id"];
-    a.page.dispatchEvent(new a.page.StorageEvent("storage", { key: "devices", newValue: pc.devices }));
-    await until("削除された端末が、登録を消す", () => phone.person === null && phone.devices === null && phone["person-removed"]);
-    await until("消し終えたと伝わる", () => list(pc).find((d) => d.id === removedId)?.gone);
-    check(pc.person === person && !list(pc).find((d) => d.id === pc["device-id"]).removed, "残した端末まで消えた");
-    await until("2 台に数えなくなる", () => a.text("summary").startsWith("自分と"));
-    check(leaked.length === 0, "違う人に一覧を送った");
-    for (const c of [a, b]) c.frame.remove();
+    // 登録の画面は別のタブなので、storage イベントで伝わる。タブレットは、削除した後に開く。
+    c.chat.frame.remove();
+    await until("タブレットが抜ける", () => a.chat.text("summary") === "自分（2 台）とほか 2 人");
+    a.stored["device-registry"] = JSON.stringify({ me: pc, registry: await removeDevice(a.read().registry, pc, idOf(phone)) });
+    const { key } = a.read().registry;
+    check(key.key !== registry.key.key, "鍵が新しくならない");
+    a.chat.page.dispatchEvent(new a.chat.page.StorageEvent("storage", { key: "device-registry", newValue: a.stored["device-registry"] }));
+    await until("失くした端末が、登録を消す", () => b.stored["device-registry"] === null && b.stored["person-removed"]);
 
-    // 一覧の画面。
-    const now = Date.now();
-    try {
-      localStorage.setItem("person", person);
-      localStorage.setItem("devices", JSON.stringify([{ id: "x", name: "iPhone の Safari", seen: now }, { id: "y", name: "終わった端末", seen: now, removed: true, gone: true }]));
-      const d = await openFrame(`/device?supernode=${encodeURIComponent(config.main)}`);
+    // 枠を読み込み直すと、保存の差し替えも消えるので、開き直して確かめる。
+    for (const { chat } of [a, b]) chat.frame.remove();
+    const reopen = async ({ stored }) => {
+      const chat = await openChat("Ann", hash);
+      Object.assign(usePerson(chat), stored);
+      const kept = usePerson(chat);
+      Object.assign(kept, stored);
+      await enter(chat);
+      return { chat, stored: kept, read: () => JSON.parse(kept["device-registry"]) };
+    };
+    const a2 = await reopen(a);
+    const c2 = await reopen(c);
+    await until("前の鍵のままの端末に、新しい鍵が伝わる", () => c2.read().registry.key.key === key.key);
+    const lost = await reopen({ stored: { ...b.stored, "device-registry": JSON.stringify({ me: phone, registry }) } });
+    await until("つながっていなかった失くした端末にも、削除が伝わる", () => lost.stored["device-registry"] === null);
+    c2.chat.frame.remove();
+    lost.chat.frame.remove();
+    const c3 = await reopen(c2);
+    await until("残した 2 台がまとまる", () => [a2, c3].every(({ chat }) => chat.text("summary") === "自分（2 台）とほか 2 人"));
+    check(leaked.length === 0, "違う人に名簿を送った");
+    for (const { chat } of [a2, c3]) chat.frame.remove();
+  },
+
+  async "アプリの端末の一覧：端末を削除でき、後から登録した端末に削除されたら、取り消せる"() {
+    const [pc, phone] = await Promise.all([createMe(), createMe()]);
+    const registry = await addDevice(await createRegistry(pc, "PC"), pc, phone.pub, "<b>電話</b>");
+    const page = `/device?supernode=${encodeURIComponent(config.main)}`;
+    const show = async (value, person) => {
+      // 始めの画面は、読み込んだときの保存で決まる。storage イベントで、差し替えた保存から描き直す。
+      const d = await openFrame(page);
+      const stored = usePerson(d, person);
       d.page.confirm = () => true;
-      const press = (label) => [...d.page.document.querySelectorAll("li button")].find((x) => x.textContent === label).click();
-      await until("一覧が出る", () => d.page.document.querySelectorAll("li").length === 2);
-      check(d.text("ul").includes("（この端末）") && !d.text("ul").includes("終わった端末"), "一覧の中身が違う");
-      press("削除");
-      check(d.text("ul").includes("削除待ち") && JSON.parse(localStorage.getItem("devices")).find((x) => x.id === "x").removed, "削除が残らない");
-      press("一覧から隠す");
-      check(d.page.document.querySelectorAll("li").length === 1, "隠せない");
-      d.frame.remove();
-    } finally {
-      for (const key of ["person", "devices", "device-id"]) localStorage.removeItem(key);
-    }
+      if (value) stored["device-registry"] = JSON.stringify(value);
+      d.find("#step").append(d.page.document.createElement("ul"));
+      d.page.dispatchEvent(new d.page.StorageEvent("storage", { key: "device-registry" }));
+      return { ...d, stored, press: (label) => [...d.page.document.querySelectorAll("button")].find((x) => x.textContent.includes(label)).click() };
+    };
+    const a = await show({ me: pc, registry });
+    await until("一覧が出る", () => a.page.document.querySelectorAll("li").length === 2);
+    check(a.text("ul").includes("（この端末）") && a.text("ul").includes("<b>電話</b>"), "一覧の中身が違う");
+    a.press("削除");
+    await until("すぐに一覧から消える", () => a.page.document.querySelectorAll("li").length === 1);
+    check(JSON.parse(a.stored["device-registry"]).registry.key.key !== registry.key.key, "鍵が新しくならない");
+
+    const b = await show({ me: pc, registry: await removeDevice(registry, phone, idOf(pc)) });
+    await until("誰に削除されたかが出る", () => b.text("#about").includes("「<b>電話</b>」から削除されました"));
+    b.press("」を削除");
+    await until("登録が元に戻る", () => b.page.document.querySelectorAll("li").length === 1 && b.text("ul").includes("PC"));
+
+    const old = await show(undefined, createPersonKey());
+    await until("登録し直しを案内する", () => old.text("#about").includes("登録方法が新しくなりました"));
+    for (const { frame } of [a, b, old]) frame.remove();
   },
 
   async "アプリのミュージックボックス：時計がずれた端末でも同じ所を鳴らし、足した人が抜けても続き、外すと止まる"() {

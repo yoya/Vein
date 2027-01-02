@@ -239,6 +239,7 @@ const isMyDevice = (member) => member.person !== undefined && member.person === 
 
 - 別の端末で同じ人になるには、同じ鍵が要ります。鍵を安全に渡す例は [apps/device/](../apps/device/) にあります。
 - 鍵を知られると、なりすまされます。URL やルームの発言に入れないでください。
+- 端末を失くしたときは、新しい鍵に替えて、残りの端末に配ります。前の鍵のまま参加している端末は、`await room.personOf(前の鍵)` と `member.person` を比べると見つかります。失くした端末も前の鍵を持つので、端末ごとの鍵で相手を確かめてから渡してください。例は [apps/common/registry.ts](../apps/common/registry.ts) にあります。
 - `person` の値はルームごとに違います。別のルームにいる人と同じ人かどうかは分かりません。
 - 同じルームに入り直すと、前と同じ人だと、ほかの参加者に分かります。
 
@@ -304,6 +305,7 @@ if (exposesIpToStrangers) console.log("見知らぬ人に IP アドレスが見�
 | `nodeId` | 自分の ID。入るたびに変わる |
 | `members` | 自分以外の参加者の一覧。各項目は `{ nodeId, name, app, types, person, icon }`。`icon` は、その人が選んだ小さな JPEG（`Blob`）か `undefined`。`person` は、同じ人なら同じ値になる、確かめ済みの ID。本人の鍵を渡していない人では `undefined` |
 | `person` | 自分の `person`。鍵を渡していなければ `undefined` |
+| `personOf(鍵)` | その本人の鍵を使う人の、このルームでの `person`。鍵を替えたときに、前の鍵のままの端末を見つけるために使う |
 | `send(type, data, { to }?)` | 確実に、順番どおりに届ける。全員に送るときは、送り始めたら終わる。`to` に ID を渡すと 1 人だけに送り、相手が受け取るまで待つ |
 | `publish(type, data, { scope }?)` | 最新の値だけを届ける。間の値は飛ばされることがある。毎秒 10 回までに間引くので、何度呼んでもよい。途中から入った人には、次に `publish` するまで届かない。`scope` を `"near"` にすると、`setNear` で選んだ人だけに送る。全員への分とは別に、毎秒 10 回まで送れる |
 | `setNear(ids)` | 近くにいる人を 8 人まで選ぶ。次に呼ぶまで、その人たちと直接繋がり続ける。大人数のルームで、近くの人にだけ、細かい動きや声を送るときに使う |

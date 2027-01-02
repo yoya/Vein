@@ -3,7 +3,7 @@
 
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
-import { deviceTypes, startDevices } from "./devices.ts";
+import { deviceTypes, myPerson, startDevices } from "./devices.ts";
 import { ROOM_NAME, showHeader } from "./header.ts";
 import { landField, landTypes, startLand } from "./land.ts";
 import { musicTypes } from "./music.ts";
@@ -73,7 +73,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     askName = warn = false;
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
-      const person = localStorage.getItem("person") ?? undefined;
+      const person = myPerson();
       const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes, ...musicTypes } };
       let room: Room;
       let invite = location.hash;
@@ -88,7 +88,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       const land = wanted.get("land") ?? pastLand(invite);
       showHeader(room, location.origin + location.pathname + invite, name);
       showRoom(room, invite);
-      startDevices(room, () => outer().location.reload());
+      void startDevices(room, person, () => outer().location.reload());
       const decideLand = startLand(room, land, (next) => keepLand(invite, next));
       // 全員が抜けたルームに、招待で最初に入った。名前は消えているので、作るときと同じことを聞く。
       if (room.isFirst && !room.roomName) {

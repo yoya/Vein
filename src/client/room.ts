@@ -155,6 +155,15 @@ export class Room {
   }
 
   /**
+   * 本人の鍵 personKey を使う人の、このルームでの Member.person。ブラウザが古くて使えなければ undefined。
+   * 鍵を新しくしたときに、前の鍵のまま参加している自分の端末を見つけるために使う。
+   */
+  async personOf(personKey: string): Promise<string | undefined> {
+    if (!isPersonKey(personKey)) throw new VeinError("invalid-data", "本人の鍵が正しくない");
+    return (await provePerson(personKey, this.#roomId, this.nodeId).catch(() => undefined))?.key;
+  }
+
+  /**
    * ルームで共通の時刻（1970 年からのミリ秒）。スーパーノードの時計に合わせるので、端末の時計がずれていてもそろう。
    * 曲や動きを、全員で同時に進めるときに使う。入った直後の 1 秒ほどは、少しずれることがある。
    */

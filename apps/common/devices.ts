@@ -1,110 +1,124 @@
-// 同じ人として登録した端末の一覧。設計は docs/DESIGN.md の 2.5。
-// 一覧を預けるサーバーはない。同じ人の端末が同じルームで出会ったときに、持っている一覧を直接伝え合う。
+// 同じ人として登録した端末の名簿を保存し、ほかの端末と伝え合う。設計は docs/DESIGN.md の 2.5。
+// 名簿を預けるサーバーはない。同じ人の端末が同じルームに参加したときに、直接送る。
 
 import type { JoinOptions, Member, Room } from "../../src/client/index.ts";
+import { idOf, isPub, isRegistry, merge, open, resolve, seal } from "./registry.ts";
+import type { Me, Registry } from "./registry.ts";
 
-export interface Device {
-  /** 登録するたびに、端末が自分で決める。 */
-  id: string;
-  name: string;
-  /** その端末が最後にルームに入った時刻。 */
-  seen: number;
-  /** ほかの端末で削除した。本人に伝わると、本人が登録を消す。 */
-  removed?: true;
-  /** 本人が登録を消し終えたか、利用者が一覧から隠した。 */
-  gone?: true;
+export interface Saved {
+  me: Me;
+  registry: Registry;
 }
 
-export const DEVICES = "org.example.devices";
-const MAX = 50;
+export const DEVICES = "org.example.devices.sealed";
+const KEY = "device-registry";
+/** 端末ごとの鍵がなかった版の保存。person は、登録し直すまで使い続ける。 */
+const LEGACY = ["person", "devices", "device-id"];
 
-export function isDevices(data: unknown): data is Device[] {
-  return Array.isArray(data) && data.length <= MAX && data.every((d: Partial<Device> | null) =>
-    typeof d?.id === "string" && d.id.length > 0 && d.id.length <= 40 && typeof d.name === "string" && d.name.length <= 40 &&
-    Number.isSafeInteger(d.seen) && d.seen! >= 0 && [d.removed, d.gone].every((v) => v === undefined || v === true));
-}
+export const deviceTypes: NonNullable<JoinOptions["types"]> = {
+  [DEVICES]: { version: 1, check: (data) => data instanceof Uint8Array && data.length > 65 },
+};
 
-export const deviceTypes: NonNullable<JoinOptions["types"]> = { [DEVICES]: { version: 1, check: isDevices } };
-
-/** 届く順番によらず、どの端末でも同じ一覧になる。削除は取り消せない。 */
-export function mergeDevices(now: Device[], next: Device[]): Device[] {
-  const all = new Map(now.map((d) => [d.id, d]));
-  for (const { id, name, seen, removed, gone } of next) {
-    const old = all.get(id);
-    const newer = !old || seen > old.seen;
-    all.set(id, {
-      id,
-      name: newer ? name : old.name,
-      seen: newer ? seen : old.seen,
-      ...((removed || old?.removed) && { removed: true }),
-      ...((gone || old?.gone) && { gone: true }),
-    });
-  }
-  return [...all.values()].sort((a, b) => b.seen - a.seen || (a.id < b.id ? -1 : 1)).slice(0, MAX);
-}
-
-export function loadDevices(): Device[] {
+export function loadDevices(): Saved | undefined {
   try {
-    const list: unknown = JSON.parse(localStorage.getItem("devices") ?? "[]");
-    return isDevices(list) ? list : [];
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Saved | null;
+    return saved && isPub(saved.me.pub) && typeof saved.me.secret === "string" && isRegistry(saved.registry) ? saved : undefined;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
-/** 一覧に足す。変わらなければ書かない。書くと、ほかのタブに storage イベントで伝わる。 */
-export function addDevices(next: Device[]): void {
-  const text = JSON.stringify(mergeDevices(loadDevices(), next));
-  if (text !== localStorage.getItem("devices")) localStorage.setItem("devices", text);
+/** 読んでから書くまでの間に、ほかのタブが書かないようにする。undefined を返すと、書かない。 */
+export async function updateDevices(change: (saved: Saved | undefined) => Promise<Saved | undefined>): Promise<Saved | undefined> {
+  return navigator.locks.request(KEY, async () => {
+    const next = await change(loadDevices());
+    if (!next) return undefined;
+    localStorage.setItem(KEY, JSON.stringify(next));
+    for (const key of [...LEGACY, "person-removed"]) localStorage.removeItem(key);
+    return next;
+  });
 }
 
-export function myDeviceId(): string {
-  const id = localStorage.getItem("device-id") ?? crypto.randomUUID();
-  localStorage.setItem("device-id", id);
-  return id;
+/** この端末を、今使ったことにする。 */
+export function touch({ me, registry }: Saved): Saved {
+  return { me, registry: { ...registry, seen: { ...registry.seen, [idOf(me)]: Date.now() } } };
 }
 
-/** この端末を、今使っているものとして載せる。 */
-export function addMyDevice(): void {
-  addDevices([{ id: myDeviceId(), name: deviceName(navigator.userAgent, navigator.maxTouchPoints), seen: Date.now() }]);
+/** この端末を削除した端末。削除されていなければ undefined。 */
+export function removerOf({ me, registry }: Saved): { id: string; name: string; isLater: boolean } | undefined {
+  const id = resolve(registry).removedBy.get(idOf(me));
+  const find = (wanted: string) => registry.entries.find((e) => idOf(e) === wanted);
+  const remover = id === undefined ? undefined : find(id);
+  return remover && { id: id!, name: remover.name, isLater: remover.n > (find(idOf(me))?.n ?? 0) };
 }
 
-/** この端末の登録を消す。次に登録すると、別の端末として載る。 */
-export function forgetPerson(): void {
-  for (const key of ["person", "devices", "device-id"]) localStorage.removeItem(key);
+/** ルームに入るときに使う、本人の鍵。登録していないか、削除されていれば undefined。 */
+export function myPerson(): string | undefined {
+  const saved = loadDevices();
+  if (!saved) return localStorage.getItem("person") ?? undefined;
+  return removerOf(saved) ? undefined : saved.registry.key?.key;
 }
 
-export function deviceName(agent: string, touchPoints: number): string {
+export function forgetDevices(): void {
+  for (const key of [KEY, ...LEGACY]) localStorage.removeItem(key);
+}
+
+export function deviceName(agent = navigator.userAgent, touchPoints = navigator.maxTouchPoints): string {
   const find = (names: [RegExp, string][], other: string) => names.find(([pattern]) => pattern.test(agent))?.[1] ?? other;
   const isPad = /Macintosh/.test(agent) && touchPoints > 1; // iPad の Safari は、Mac と名乗る。
   const machine = isPad ? "iPad" : find([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Macintosh/, "Mac"], [/Windows/, "Windows"], [/Linux|CrOS/, "Linux"]], "端末");
   return `${machine} の ${find([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]], "ブラウザ")}`;
 }
 
-/** ルームに入ったら呼ぶ。自分のほかの端末と、一覧を伝え合う。reload は、登録を消された後に入り直す。 */
-export function startDevices(room: Room, reload: () => void): void {
-  const key = localStorage.getItem("person");
-  if (room.person === undefined || key === null) return;
-  /** ルームにいる間に、別のタブで登録を消したか替えたら、もう書かない。 */
-  const isCurrent = () => localStorage.getItem("person") === key;
-  const isMine = ({ person, types }: Member) => person === room.person && types.includes(DEVICES);
-  const send = ({ nodeId }: Member) => room.send(DEVICES, loadDevices(), { to: nodeId }).catch(() => {}); // 相手が去った。
-  addMyDevice();
-  room.on("member-join", (member) => isCurrent() && isMine(member) && void send(member));
-  addEventListener("storage", (event) => {
-    if (event.key === "devices" && event.newValue && isCurrent()) for (const member of room.members) if (isMine(member)) void send(member);
+/** ルームに入ったら呼ぶ。自分のほかの端末に、名簿と新しい鍵を送る。joined は、入るときに使った鍵。reload で入り直す。 */
+export async function startDevices(room: Room, joined: string | undefined, reload: () => void): Promise<void> {
+  if (room.person === undefined || !loadDevices()) return;
+  const recordsOf = ({ registry: { entries, removals, key } }: Saved) => JSON.stringify([entries, removals, key]);
+  let told = "";
+
+  /** 更新する前の鍵で入っている端末にも送る。どの端末かは分からないので、全部の端末の分を送り、開けるものだけを開いてもらう。 */
+  const tell = async (saved: Saved, members: Member[]) => {
+    const { me, registry } = saved;
+    const now = Date.now();
+    const keys = [registry.key?.key, ...registry.old.filter(({ until }) => until > now).map(({ key }) => key)].filter((key) => key !== undefined);
+    const people = await Promise.all(keys.map((key) => room.personOf(key)));
+    // 自分を削除した端末を、削除し返したとき。その端末の言うとおりにした端末は、知らない鍵を使っているので、全員に送る。ほかの人には開けない。
+    const isDisputed = registry.removals.some(({ out }) => out.includes(idOf(me)));
+    const mine = members.filter(({ person, types }) => types.includes(DEVICES) && person !== undefined && (isDisputed || people.includes(person)));
+    if (mine.length === 0) return;
+    const boxes = await Promise.all(registry.entries.filter(({ pub }) => pub !== me.pub).map((entry) => seal(registry, entry)));
+    // 送る間に、相手が退出することがある。
+    await Promise.all(mine.flatMap(({ nodeId }) => boxes.map((box) => room.send(DEVICES, box, { to: nodeId }).catch(() => {}))));
+  };
+
+  /** 名簿が変わっていたら、ほかの端末に送る。鍵が変わったか、削除されたなら、入り直す。 */
+  const settle = async () => {
+    const saved = loadDevices();
+    if (!saved) return;
+    const remover = removerOf(saved);
+    if (!remover && recordsOf(saved) !== told) {
+      told = recordsOf(saved);
+      await tell(saved, room.members);
+    }
+    if (remover && !remover.isLater) {
+      forgetDevices();
+      localStorage.setItem("person-removed", "1");
+    }
+    if (myPerson() !== joined) reload();
+  };
+
+  room.on("member-join", (member) => {
+    const saved = loadDevices();
+    if (saved && !removerOf(saved)) void tell(saved, [member]);
   });
-  room.on("message", async ({ type, from, data }) => {
-    if (type !== DEVICES || !isMine(from) || !isCurrent()) return;
-    addDevices(data);
-    const me = loadDevices().find(({ id }) => id === myDeviceId());
-    if (!me?.removed) return;
-    // ほかの端末で削除された。消し終えたことを伝えてから、別の人として入り直す。
-    addDevices([{ ...me, gone: true }]);
-    await send(from);
-    if (!isCurrent()) return;
-    forgetPerson();
-    localStorage.setItem("person-removed", "1");
-    reload();
+  room.on("message", async ({ type, data }) => {
+    const saved = type === DEVICES ? loadDevices() : undefined;
+    const next = saved && (await open(data, saved.me));
+    if (!next) return;
+    await updateDevices(async (now) => now && { me: now.me, registry: await merge(now.registry, next, now.me) });
+    await settle();
   });
+  addEventListener("storage", ({ key }) => key === KEY && void settle());
+  await updateDevices(async (now) => now && touch(now));
+  await settle();
 }

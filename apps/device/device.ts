@@ -1,11 +1,13 @@
 // 自分のほかの端末を、同じ人として登録する。設計は docs/DESIGN.md の 2.5。
-// 登録済みの端末が、2 台だけの private room を作り、本人の鍵を直接渡す。
+// 登録済みの端末が、2 台だけの private room を作り、追加する端末の公開鍵を受け取って、名簿と本人の鍵を送る。
 
-import { createPersonKey, createRoom, describeInvite, isPersonKey, joinRoom } from "../../src/client/index.ts";
+import { createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
 import { SUPERNODE } from "../common/enter.ts";
-import { DEVICES, addDevices, addMyDevice, deviceTypes, forgetPerson, loadDevices, myDeviceId } from "../common/devices.ts";
-import type { Device } from "../common/devices.ts";
+import { DEVICES, deviceName, deviceTypes, forgetDevices, loadDevices, removerOf, touch, updateDevices } from "../common/devices.ts";
+import type { Saved } from "../common/devices.ts";
+import { DeviceError, addDevice, adopt, createMe, createRegistry, idOf, isDeviceName, isPub, open, removeDevice, resolve, seal } from "../common/registry.ts";
+import type { Entry } from "../common/registry.ts";
 import { button, explain } from "../common/ui.ts";
 import { drawQr } from "./qr.ts";
 
@@ -13,10 +15,10 @@ const about = document.querySelector("#about")!;
 const step = document.querySelector("#step")!;
 const alert = document.querySelector("[role=alert]")!;
 
-const KEY = "org.example.person-key";
-const DONE = "org.example.person-done";
+const DEVICE = "org.example.device";
+const DONE = "org.example.device-done";
 const types: NonNullable<JoinOptions["types"]> = {
-  [KEY]: { version: 1, check: (data) => isPersonKey((data as { key?: unknown } | null)?.key) },
+  [DEVICE]: { version: 1, check: (data) => isPub((data as Partial<Entry> | null)?.pub) && isDeviceName((data as Partial<Entry>).name) },
   [DONE]: { version: 1, check: (data) => data === true },
   ...deviceTypes,
 };
@@ -29,95 +31,121 @@ else start();
 // ---- 登録を始める端末 ----
 
 function start(): void {
-  const registered = localStorage.getItem("person") !== null;
-  const removed = localStorage.getItem("person-removed") ? "この端末の登録は、ほかの端末から削除されました。" : "";
-  about.textContent = registered
-    ? "この端末は登録済みです。ほかの端末を足すと、同じ人として見えます。"
-    : removed + "ほかの端末と、同じ人として見えるようにします。すでに登録した端末があれば、そちらで始めてください。";
-  step.replaceChildren(main(button("端末を足す", () => attempt(offer))));
-  if (!registered) return;
-  step.append(" ", button("この端末の登録を消す", () => {
-    if (!confirm("この端末を、同じ人から外します。ほかの端末の登録は残ります。")) return;
-    forgetPerson();
+  const saved = loadDevices();
+  const remover = saved && removerOf(saved);
+  if (remover) return askRemoved(remover);
+  const isOld = localStorage.getItem("person") !== null;
+  about.textContent = saved
+    ? "この端末は登録済みです。端末を追加すると、どの端末からでも同じ人として表示されます。"
+    : isOld
+      ? "端末の登録方法が新しくなりました。お手数ですが、登録し直してください。最初の 1 台で「端末を追加」を押し、ほかの端末を 1 台ずつ追加します。"
+      : (localStorage.getItem("person-removed") ? "この端末の登録は、ほかの端末から削除されました。" : "") +
+        "複数の端末を、同じ人として表示できるようにします。すでに登録済みの端末がある場合は、その端末から操作してください。";
+  step.replaceChildren(main(button("端末を追加", () => attempt(offer))));
+  if (!saved && !isOld) return;
+  step.append(" ", button("この端末の登録を解除", () => {
+    if (!confirm("この端末の登録を解除しますか？ ほかの端末の登録はそのまま残ります。")) return;
+    forgetDevices();
     start();
   }));
-  addMyDevice();
-  const list = document.createElement("ul");
-  const show = () => list.replaceChildren(...loadDevices().filter((d) => !d.gone).map(row));
-  show();
-  // チャットなどのタブが、ほかの端末から聞いた。
-  onstorage = ({ key }) => key === "devices" && list.isConnected && show();
+  if (!saved) return;
   const title = Object.assign(document.createElement("h2"), { textContent: "登録した端末" });
+  const list = document.createElement("ul");
+  list.append(...resolve(saved.registry).devices.map((device) => row(saved, device)));
   const note = document.createElement("p");
-  note.textContent = "ほかの端末は、同じルームで出会うと載ります。失くした端末や盗まれた端末は、削除しても、鍵が残っていれば同じ人だと名乗れます。その心配があるときは、残りの端末すべてで登録を消し、登録し直してください。";
+  note.textContent = "端末を削除すると、本人の鍵が新しくなり、削除した端末はあなたとして表示されなくなります。ほかの端末には、次に同じルームに参加したときに反映されます。90 日以上参加しなかった端末は、登録し直してください。紛失した端末に残っている招待 URL は無効にならないので、非公開ルームは作り直してください。";
   step.append(title, list, note);
+}
 
-  function row(device: Device): HTMLLIElement {
-    const item = document.createElement("li");
-    const isMe = device.id === myDeviceId();
-    const at = new Date(device.seen).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
-    item.append(Object.assign(document.createElement("b"), { textContent: device.name }), isMe ? "（この端末）" : ` 最後に使ったのは ${at} `);
-    const mark = (change: Partial<Device>) => {
-      addDevices([{ ...device, ...change }]);
-      show();
-    };
-    if (device.removed) item.append("削除待ち。次に同じルームで出会うと、その端末の登録が消えます ", button("一覧から隠す", () => mark({ gone: true })));
-    else if (!isMe) {
-      item.append(button("削除", () => {
-        if (confirm(`${device.name} を、同じ人から外します。取り消せません。`)) mark({ removed: true });
-      }));
-    }
-    return item;
+// チャットなどのタブが、ほかの端末から名簿を受け取った。
+addEventListener("storage", ({ key }) => {
+  if ((key === "device-registry" || key === null) && !location.hash && step.querySelector("ul, #removed")) start();
+});
+
+function row(saved: Saved, device: Entry): HTMLLIElement {
+  const item = document.createElement("li");
+  const id = idOf(device);
+  const seen = saved.registry.seen[id];
+  const at = seen ? ` 最終使用：${new Date(seen).toLocaleString([], { dateStyle: "short", timeStyle: "short" })} ` : " ";
+  const isMe = device.pub === saved.me.pub;
+  item.append(Object.assign(document.createElement("b"), { textContent: device.name }), isMe ? "（この端末）" : at);
+  if (!isMe) {
+    item.append(button("削除", () => {
+      if (confirm(`${device.name} を削除しますか？ この操作は取り消せません。開いているチャットなどは、自動で再読み込みされます。`)) attempt(() => remove(id));
+    }));
   }
+  return item;
+}
+
+async function remove(id: string): Promise<void> {
+  await updateDevices(async (saved) => saved && { me: saved.me, registry: await removeDevice(saved.registry, saved.me, id) });
+  start();
+}
+
+/** 後から登録した端末に削除された。その端末を拾った人の操作かもしれないので、どうするかを聞く。 */
+function askRemoved({ id, name }: { id: string; name: string }): void {
+  about.textContent = `この端末の登録は、「${name}」から削除されました。自分で削除した場合は、登録を解除してください。心当たりがない場合は、「${name}」を削除すると、この端末の登録が元に戻ります。`;
+  const forget = button("この端末の登録を解除", () => {
+    forgetDevices();
+    start();
+  });
+  forget.id = "removed";
+  step.replaceChildren(forget, " ", button(`「${name}」を削除`, () => attempt(() => remove(id))));
 }
 
 async function offer(): Promise<void> {
   const { room, invite } = await createRoom({ supernode: SUPERNODE, ...options });
   const url = location.origin + location.pathname + invite;
   const canvas = document.createElement("canvas");
-  canvas.ariaLabel = "足す端末で開く URL の QR コード";
-  about.textContent = "足す端末のカメラで読み取ってください。ほかの人には見せないでください。";
+  canvas.ariaLabel = "追加する端末で開く URL の QR コード";
+  about.textContent = "追加する端末のカメラで読み取ってください。ほかの人には見せないでください。";
   const copy = button("URL をコピー", async () => {
     try {
       await navigator.clipboard.writeText(url);
       copy.textContent = "コピーしました";
     } catch {
-      prompt("この URL を、足す端末で開いてください", url);
+      prompt("この URL を、追加する端末で開いてください", url);
     }
   });
   step.replaceChildren(...(drawQr(canvas, url) ? [canvas] : []), copy);
+  const arrived = new Promise<Pick<Entry, "pub" | "name"> & { nodeId: string }>((resolve) => {
+    room.on("message", ({ type, from, data }) => type === DEVICE && resolve({ pub: data.pub, name: data.name, nodeId: from.nodeId }));
+  });
   let given: string | undefined;
   onlyTwo(room, (other, code) => {
-    about.textContent = "足す端末に出ている 6 桁の数字を入れてください。";
+    about.textContent = "追加する端末に表示された 6 桁の番号を入力してください。";
     const form = document.createElement("form");
-    form.innerHTML = '<input required inputmode="numeric" autocomplete="off" maxlength="6" aria-label="6 桁の数字"> <button class="main">登録する</button>';
+    form.innerHTML = '<input required inputmode="numeric" autocomplete="off" maxlength="6" aria-label="6 桁の番号"> <button class="main">登録する</button>';
     form.onsubmit = (event) => {
       event.preventDefault();
       if (form.querySelector("input")!.value !== code) {
-        alert.textContent = "数字が違います。足す端末の画面を確かめてください";
+        alert.textContent = "番号が違います。追加する端末の画面を確認してください";
         return;
       }
       alert.textContent = "";
       form.querySelector("button")!.disabled = true;
       attempt(async () => {
-        const key = localStorage.getItem("person") ?? createPersonKey();
-        usePerson(key);
+        const device = await arrived;
+        if (device.nodeId !== other) throw new DeviceError("別の端末の情報が届きました。もう一度やり直してください");
+        // 番号が合ったので、この公開鍵は、目の前の端末のもの。
+        const saved = await updateDevices(async (now) => {
+          const me = now?.me ?? (await createMe());
+          const registry = now?.registry ?? (await createRegistry(me, deviceName()));
+          return touch({ me, registry: await addDevice(registry, me, device.pub, device.name) });
+        });
         given = other;
-        await room.send(KEY, { key }, { to: other });
-        await room.send(DEVICES, loadDevices(), { to: other });
+        await room.send(DEVICES, await seal(saved!.registry, saved!.registry.entries.find(({ pub }) => pub === device.pub)!), { to: other });
       });
     };
     step.replaceChildren(form);
     form.querySelector("input")!.focus();
   });
   room.on("message", ({ type, from, data }) => {
-    if (from.nodeId !== given) return;
-    if (type === DEVICES) addDevices(data);
-    if (type === DONE) finish(room);
+    if (type === DONE && from.nodeId === given) finish(room);
   });
 }
 
-// ---- 足す端末 ----
+// ---- 追加する端末 ----
 
 function receive(invite: string): void {
   let host: string;
@@ -128,32 +156,34 @@ function receive(invite: string): void {
     return;
   }
   // 人から送られた URL を開くと、その人の鍵を受け取り、同じ人だと名乗られてしまう。
-  about.textContent = `この端末を、URL を出した端末と同じ人にします。自分の端末で出したものでなければ、閉じてください。接続先は ${host} です。`;
-  if (localStorage.getItem("person") !== null) {
-    about.append(" この端末はすでに登録済みです。続けると、今の登録は置き換わります。");
+  about.textContent = `この端末を、QR コードを表示した端末と同じ人として登録します。QR コードや URL が自分の端末のものでない場合は、このページを閉じてください。接続先は ${host} です。`;
+  const isRegistered = loadDevices() !== undefined;
+  if (isRegistered) {
+    about.append(" この端末はすでに登録済みです。続けると、今の登録は上書きされます。");
   }
   step.replaceChildren(main(button("自分の端末なので、続ける", () => attempt(async () => {
     const room = await joinRoom(invite, options);
     if (room.isFirst) {
       // 使い終わった URL か、相手が先に閉じた。待っても来ない。
-      const done = localStorage.getItem("person") !== null ? "この端末は登録済みなので、このままでも使えます。" : "";
-      return stop(room, `URL を出した端末がいません。${done}登録し直すときは、もう 1 台で「端末を足す」を押して、新しい QR コードを読み取ってください`);
+      const done = isRegistered ? "この端末は登録済みなので、このまま使えます。" : "";
+      return stop(room, `QR コードを表示した端末に接続できません。${done}登録し直す場合は、もう 1 台の端末で「端末を追加」を押して、新しい QR コードを読み取ってください`);
     }
     about.textContent = "もう 1 台の端末を待っています…";
     step.replaceChildren();
-    onlyTwo(room, (_, code) => {
-      about.textContent = "この数字を、もう 1 台の端末に入れてください。";
+    const me = await createMe();
+    onlyTwo(room, (other, code) => {
+      about.textContent = "この番号を、もう 1 台の端末に入力してください。";
       step.replaceChildren(Object.assign(document.createElement("p"), { id: "code", textContent: code }));
+      attempt(() => room.send(DEVICE, { pub: me.pub, name: deviceName() }, { to: other }));
     });
-    let giver: string | undefined;
     room.on("message", ({ type, from, data }) => {
-      if (type === DEVICES && from.nodeId === giver) addDevices(data);
-      if (type !== KEY) return;
-      giver = from.nodeId;
+      if (type !== DEVICES) return;
       attempt(async () => {
-        usePerson(data.key);
+        const given = await open(data, me);
+        const registry = given && (await adopt(given, me));
+        if (!registry) throw new DeviceError("登録の情報を確認できませんでした。もう一度やり直してください");
+        await updateDevices(async () => touch({ me, registry }));
         if (!localStorage.getItem("name")) localStorage.setItem("name", from.name);
-        await room.send(DEVICES, loadDevices(), { to: from.nodeId });
         await room.send(DONE, true, { to: from.nodeId });
         finish(room);
       });
@@ -163,24 +193,16 @@ function receive(invite: string): void {
 
 // ---- 共通 ----
 
-/** 鍵を覚える。別の人だったなら、前の一覧は捨てる。 */
-function usePerson(key: string): void {
-  if (localStorage.getItem("person") !== key) forgetPerson();
-  localStorage.setItem("person", key);
-  localStorage.removeItem("person-removed");
-  addMyDevice();
-}
-
 /** 相手が 1 台のときだけ進める。3 台目がいれば、URL を盗み見た人かもしれないので、やめる。 */
 function onlyTwo(room: Room, found: (nodeId: string, code: string) => void): void {
   let other: string | undefined;
   room.on("member-join", async ({ nodeId }) => {
-    if (other) return stop(room, "ほかにも開いた端末があるので、中止しました。もう一度始めてください");
+    if (other) return stop(room, "ほかの端末からも接続があったため、中止しました。もう一度やり直してください");
     other = nodeId;
     const code = await codeOf(room.nodeId, nodeId);
     if (!ended.has(room)) found(nodeId, code); // 計算の間に、中止していることがある。
   });
-  room.on("member-leave", () => stop(room, "もう 1 台の端末が閉じました。もう一度始めてください"));
+  room.on("member-leave", () => stop(room, "もう 1 台の端末との接続が切れました。もう一度やり直してください"));
   room.on("security-error", ({ detail }) => stop(room, `中止しました（${detail}）`));
   room.on("closed", ({ reason }) => stop(room, explain(reason)));
 }
@@ -200,7 +222,7 @@ function stop(room: Room, reason: string): void {
   alert.textContent = reason;
   about.textContent = "";
   step.replaceChildren();
-  if (!location.hash) step.append(button("もう一度始める", () => location.reload()));
+  if (!location.hash) step.append(button("やり直す", () => location.reload()));
 }
 
 function finish(room: Room): void {
@@ -210,7 +232,7 @@ function finish(room: Room): void {
   setTimeout(() => room.leave(), 1000);
   // 招待は 1 回で使い終わる。残すと、読み込み直したときに、来ない相手を待ってしまう。
   history.replaceState(null, "", location.pathname + location.search);
-  about.textContent = "登録しました。これで終わりです。すでに開いているチャットなどは、読み込み直すと同じ人として見えます。";
+  about.textContent = "登録が完了しました。すでに開いているチャットなどは、再読み込みすると反映されます。";
   step.replaceChildren(Object.assign(document.createElement("a"), { href: `./${location.search}`, textContent: "チャットを開く" }));
 }
 
@@ -225,7 +247,7 @@ async function attempt(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (error) {
-    alert.textContent = explain(error);
+    alert.textContent = error instanceof DeviceError ? error.message : explain(error);
     for (const b of step.querySelectorAll("button")) b.disabled = false;
   }
 }
