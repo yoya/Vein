@@ -5,8 +5,10 @@
 import { SHADOW_SIZE, SUN, axes, focal, lookAt, multiply, normalize, perspective, place, sunView } from "./matrix.ts";
 import type { Basis, Matrix, Vec } from "./matrix.ts";
 import {
-  BLOOM_FRAGMENT, BLOOM_VERTEX, FRAGMENT, OUTLINE_FRAGMENT, OUTLINE_VERTEX, SHADOW_FRAGMENT, SKY_FRAGMENT, SKY_VERTEX, VERTEX,
+  BLOOM_FRAGMENT, BLOOM_VERTEX, FRAGMENT, OUTLINE_FRAGMENT, OUTLINE_VERTEX, SHADOW_FRAGMENT, SIGN_FRAGMENT, SIGN_VERTEX, SKY_FRAGMENT, SKY_VERTEX,
+  VERTEX,
 } from "./shaders.ts";
+import { drawLetters } from "./sign.ts";
 
 export type Shape = "box" | "ball" | "tube" | "cone";
 
@@ -21,9 +23,12 @@ const DOT = 4.5;
 /** 描くものの集まり。どの形も、幅・高さ・奥行きが 1 で、中心が原点。 */
 export class Parts {
   readonly data = new Map(SHAPES.map((shape) => [shape, { numbers: new Float32Array(STRIDE * 64), count: 0 }]));
+  /** 看板の文字。動くものとして渡した分だけを描く。matrix は、幅と高さが 1 の四角の置き方。 */
+  readonly signs: { text: string; matrix: Matrix }[] = [];
 
   clear(): void {
     for (const list of this.data.values()) list.count = 0;
+    this.signs.length = 0;
   }
 
   /** glow は、影の中でも見える明るさ。0〜1。 */
@@ -64,6 +69,9 @@ export class Painter {
   #outline!: Program;
   #backdrop!: Program;
   #bloom!: Program;
+  #sign!: Program;
+  /** 今出ている看板の、文字の絵。 */
+  #letters = new Map<string, WebGLTexture>();
   #empty!: WebGLVertexArrayObject;
   #shadow!: Program;
   #target!: WebGLFramebuffer;
@@ -127,6 +135,7 @@ export class Painter {
     gl.uniform1f(this.#main.location("cell"), DOT * ratio);
     this.#drawAll(this.#main.location("sketch"));
     this.#drawOutline(eye, sky);
+    this.#drawSigns(eye, parts.signs);
     this.#drawBloom(eye, basis);
   }
 
@@ -136,6 +145,46 @@ export class Painter {
     this.#outline.vector("eye", eye);
     this.#outline.vector("sky", sky);
     this.#drawAll();
+  }
+
+  #drawSigns(eye: Vec, signs: Parts["signs"]): void {
+    const gl = this.#gl;
+    for (const [text, texture] of this.#letters) {
+      if (signs.some((sign) => sign.text === text)) continue;
+      gl.deleteTexture(texture);
+      this.#letters.delete(text);
+    }
+    if (signs.length === 0) return;
+    this.#sign.use();
+    this.#sign.matrix("view", this.#view);
+    this.#sign.vector("eye", eye);
+    gl.uniform1i(this.#sign.location("letters"), 1);
+    gl.activeTexture(gl.TEXTURE1); // 0 番は、影の絵がいつも使う。
+    gl.bindVertexArray(this.#empty);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (const { text, matrix } of signs) {
+      if (this.#letters.has(text)) gl.bindTexture(gl.TEXTURE_2D, this.#letters.get(text)!);
+      else this.#letters.set(text, this.#openLetters(text));
+      this.#sign.matrix("model", matrix);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** 文字の絵を送る。遠くでもちらつかないように、縮めた絵も作る。 */
+  #openLetters(text: string): WebGLTexture {
+    const gl = this.#gl;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, drawLetters(text));
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
   }
 
   #drawBloom(eye: Vec, [right, up]: Basis): void {
@@ -192,6 +241,8 @@ export class Painter {
     this.#bloom = link(gl, BLOOM_VERTEX, BLOOM_FRAGMENT);
     this.#outline = link(gl, OUTLINE_VERTEX, OUTLINE_FRAGMENT);
     this.#shadow = link(gl, VERTEX, SHADOW_FRAGMENT);
+    this.#sign = link(gl, SIGN_VERTEX, SIGN_FRAGMENT);
+    this.#letters.clear();
     for (const program of [this.#main, this.#backdrop]) {
       program.use();
       program.vector("light", SUN);

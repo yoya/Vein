@@ -358,7 +358,7 @@ function draw(time: number, everyone: Person[]): void {
   for (const { avatar } of everyone) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
-  boxes.draw(parts, time / 1000);
+  boxes.draw(parts, time / 1000, eye);
   land.moving?.(parts, new Date());
   painter!.draw({ eye, target }, parts);
 

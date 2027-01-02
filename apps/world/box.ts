@@ -6,11 +6,12 @@ import { hushBgm, isGiver } from "../common/music.ts";
 import { Player, sources, updatePlayers } from "../common/player.ts";
 import type { Source } from "../common/player.ts";
 import { isPlaylist, mergePlaylists, nowPlaying } from "../common/playlist.ts";
-import type { Playlist } from "../common/playlist.ts";
+import type { Now, Playlist } from "../common/playlist.ts";
 import { multiply, place } from "./matrix.ts";
 import type { Parts, Shape } from "./draw.ts";
 import type { Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
+import { SIGN_SIZE } from "./sign.ts";
 
 const BOX = "org.example.world.box";
 /** 置ける数。 */
@@ -132,8 +133,13 @@ export class Boxes {
     return { x, z };
   }
 
-  draw(parts: Parts, seconds: number): void {
-    for (const box of this.placed) drawBox(parts, box, this.#isPlaying(box) ? seconds : undefined);
+  /** eye は、見ている人の目の場所。曲名の看板を、そちらへ向ける。 */
+  draw(parts: Parts, seconds: number, eye: Vec): void {
+    for (const box of this.placed) {
+      const now = nowPlaying(box.list, this.#room.now());
+      drawBox(parts, box, now?.paused === false ? seconds : undefined);
+      if (now) drawSign(parts, box, signText(now), eye);
+    }
   }
 
   #isPlaying({ list }: Box): boolean {
@@ -176,6 +182,22 @@ const LIGHTS: Vec[] = [[0.98, 0.5, 0.45], [0.98, 0.82, 0.4], [0.5, 0.83, 0.62]];
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
+/** 看板に書く文字。曲の名前は、足すときに拡張子を省いてある。 */
+export const signText = ({ song, paused }: Now) => `${paused ? "停止中：" : "♪ "}${song.name || "曲名なし"}`;
+
+/** 看板の中心の高さ。箱の前に立つ人の名札と、重なりにくくする。 */
+const HIGH = 2.65;
+/** 箱の上の、曲名の看板。どこからでも読めるように、各自の画面で、見ている人のほうへ向ける。 */
+function drawSign(parts: Parts, { x, y, z }: Box, text: string, eye: Vec): void {
+  const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
+  const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0) => parts.add(shape, multiply(base, place(at, size)), color, glow);
+  const [width, height] = SIGN_SIZE;
+  put("tube", [0, 1.9, 0], [0.12, 0.9, 0.12], INK);
+  put("box", [0, HIGH, 0], [width + 0.2, height + 0.2, 0.1], WOOD);
+  put("box", [0, HIGH, 0.02], [width + 0.04, height + 0.04, 0.1], CREAM, 0.6);
+  parts.signs.push({ text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
+}
+
 /** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れ、音符が昇る。 */
 function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefined): void {
   const base = place([x, y, z], [1, 1, 1], yaw);
@@ -199,7 +221,7 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
   for (let i = 0; i < 3; i++) {
     const up = (seconds * 0.35 + i / 3) % 1;
     const size = Math.sin(up * Math.PI);
-    const [nx, ny] = [Math.sin(seconds * 1.5 + i * 2.1) * 0.35 + (i - 1) * 0.3, 1.6 + up * 1.1];
+    const [nx, ny] = [Math.sin(seconds * 1.5 + i * 2.1) * 0.35 + (i - 1) * 0.3, 3.1 + up * 0.9]; // 看板の上から昇る。
     put("ball", [nx, ny, 0], [0.16 * size, 0.12 * size, 0.1 * size], INK);
     put("box", [nx + 0.065 * size, ny + 0.16 * size, 0], [0.03 * size, 0.3 * size, 0.03 * size], INK);
     put("box", [nx + 0.11 * size, ny + 0.28 * size, 0], [0.12 * size, 0.06 * size, 0.03 * size], INK);

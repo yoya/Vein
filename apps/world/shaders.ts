@@ -163,6 +163,30 @@ void main() {
   result = vec4(mix(tint, vec3(1.0, 0.98, 0.86), smoothstep(0.6, 1.0, near) * 0.6) * cover, cover);
 }`;
 
+/** 看板の文字。板の前に置いた四角に、文字の絵を貼る。 */
+export const SIGN_VERTEX = `#version 300 es
+uniform mat4 view, model;
+out vec2 at;
+out vec3 place;
+void main() {
+  at = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  vec4 world = model * vec4(at.x - 0.5, 0.5 - at.y, 0.0, 1.0);
+  place = world.xyz;
+  gl_Position = view * world;
+}`;
+
+export const SIGN_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 at;
+in vec3 place;
+uniform vec3 eye;
+uniform sampler2D letters;
+out vec4 result;
+void main() {
+  // 霞む所では、文字も薄くする。
+  result = texture(letters, at) * exp(-pow(distance(eye, place) / 130.0, 2.0));
+}`;
+
 /** 漫画風の塗り。 */
 export const FRAGMENT = `#version 300 es
 precision highp float;

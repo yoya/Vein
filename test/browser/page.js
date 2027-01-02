@@ -859,6 +859,14 @@ const tests = {
       page.PannerNode = function (...args) {
         return (world.place = new PannerNode(...args)); // 声がなければ、箱の分だけ。
       };
+      // 看板の文字は絵になるので、書いたときに控える。
+      world.signs = [];
+      const { prototype } = page.CanvasRenderingContext2D;
+      const { fillText } = prototype;
+      prototype.fillText = function (text, ...at) {
+        if (!this.canvas.isConnected) world.signs.push(text);
+        return fillText.call(this, text, ...at);
+      };
       await enter(world);
       await until("3D が動き出す", () => world.text("#near"));
       [world.bgm, world.box] = made;
@@ -890,10 +898,14 @@ const tests = {
       return 1 - Math.max(0, far - place.refDistance) / (place.maxDistance - place.refDistance);
     };
     check(a.place.distanceModel === "linear" && a.place.refDistance === 3.5 && a.place.maxDistance === 20, "小さくなり方が違う");
+    await until("曲名の看板が、拡張子なしで出る", () => [a, b].every((w) => w.signs.includes("♪ 箱の曲")));
+    check(![...a.signs, ...b.signs].some((text) => text.includes(".wav")), "看板に拡張子が出た");
     await until("置いた人のそばでは 100%", () => loudness(a) === 1);
     await until("BGM の曲はチャットに出る", () => chat.text("#log").includes("背景.wav"));
     check(!chat.text("#log").includes("箱の曲") && !a.text("#log").includes("箱の曲") && !b.text("#log").includes("箱の曲"), "箱の曲が、送られたファイルとして出た");
     const box = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
+    await plain.send(TYPE, { ...box, list: { ...box.list, play: { ...box.list.play, n: box.list.play.n + 1, paused: 1000 } } });
+    await until("止めると、看板でも分かる", () => a.box.paused && [a, b].every((w) => w.signs.at(-1) === "停止中：箱の曲"));
     check(box.list.songs.length === 1 && Math.hypot(box.x, box.z) < 10, "置いた所が違う");
 
     a.page.confirm = () => true;
