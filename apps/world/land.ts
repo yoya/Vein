@@ -58,6 +58,8 @@ export class Land {
   /** 動くものの通り道か。ここには、木や箱を置かない。 */
   keepOff?: (x: number, z: number, margin: number) => boolean;
   sky: Vec = SKY;
+  /** 空気がなく、時刻で明るさが変わらない所。 */
+  airless = false;
   /** 歩ける範囲の外の色。 */
   sea = mix(CERULEAN, SKY, 0.4);
   gravity = 20;

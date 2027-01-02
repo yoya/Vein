@@ -210,6 +210,7 @@ export function buildDesert(): Land {
 export function buildMoon(): Land {
   const land = new Land(1969);
   land.sky = mix(BLACK, [0, 0.02, 0.12], 0.75); // 夜空だけは、墨より暗くする。
+  land.airless = true;
   land.sea = mix(CLOUD, BLACK, 0.4);
   land.gravity = 5;
   const dust = mix(CLOUD, WISTERIA, 0.35);

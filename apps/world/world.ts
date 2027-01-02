@@ -12,6 +12,7 @@ import type { Pose } from "./avatar.ts";
 import { BOX_FULL, BOX_HEARING, Boxes, MAX_BOXES, boxTypes } from "./box.ts";
 import { Controls } from "./controls.ts";
 import type { Circle } from "./controls.ts";
+import { daylight, hourOf } from "./daylight.ts";
 import { Painter, Parts } from "./draw.ts";
 import { landOf } from "./lands.ts";
 import { drawMap } from "./map.ts";
@@ -50,7 +51,7 @@ let land = landOf("town");
 
 let painter: Painter | undefined;
 try {
-  painter = new Painter(scene, land.sky);
+  painter = new Painter(scene);
   painter.setFixed(land.parts);
 } catch (error) {
   console.error(error);
@@ -116,7 +117,6 @@ onLand((id) => {
   if (land === landOf(id)) return;
   land = landOf(id);
   if (painter) {
-    painter.sky = land.sky;
     painter.setFixed(land.parts);
   }
   const angle = Math.random() * Math.PI * 2;
@@ -367,8 +367,9 @@ function draw(time: number, everyone: Person[]): void {
   }
   boxes.draw(parts, time / 1000, eye);
   const people = everyone.map(({ avatar: { pose } }): Vec => [pose.x, pose.y, pose.z]);
-  land.moving?.(parts, { now: new Date(), time: room.now() / 1000, people, eye });
-  painter!.draw({ eye, target }, parts);
+  const now = new Date();
+  land.moving?.(parts, { now, time: room.now() / 1000, people, eye });
+  painter!.draw({ eye, target }, parts, daylight(hourOf(now), land.sky, land.airless), people);
 
   for (const person of everyone) {
     const { pose } = person.avatar;

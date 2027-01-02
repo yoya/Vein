@@ -8,6 +8,7 @@ import {
   BLOOM_FRAGMENT, BLOOM_VERTEX, FRAGMENT, OUTLINE_FRAGMENT, OUTLINE_VERTEX, SHADOW_FRAGMENT, SIGN_FRAGMENT, SIGN_VERTEX, SKY_FRAGMENT, SKY_VERTEX,
   VERTEX,
 } from "./shaders.ts";
+import type { Daylight } from "./daylight.ts";
 import { drawLetters } from "./sign.ts";
 
 export type Shape = "box" | "ball" | "tube" | "cone";
@@ -19,6 +20,10 @@ const STRIDE = 20;
 const PAPER: Vec = [1, 0.965, 0.87];
 /** 網点の間隔。CSS の画素。 */
 const DOT = 4.5;
+/** 暗いときに、周りを照らす灯りの数。近い順に選ぶ。shaders.ts の LAMPS と同じ。 */
+const LAMPS = 8;
+/** 人の持つ灯りが届く距離。暗い所でも、人と足元が見えるようにする。 */
+const CARRIED = 5;
 
 /** 描くものの集まり。どの形も、幅・高さ・奥行きが 1 で、中心が原点。 */
 export class Parts {
@@ -63,8 +68,6 @@ interface Buffers {
 export class Painter {
   readonly #canvas: HTMLCanvasElement;
   readonly #gl: WebGL2RenderingContext;
-  /** 空の色。遠くのものも、この色に近づく。 */
-  sky: Vec;
   #main!: Program;
   #outline!: Program;
   #backdrop!: Program;
@@ -78,16 +81,17 @@ export class Painter {
   #still: Buffers[] = [];
   #moving: Buffers[] = [];
   #fixed = new Parts();
+  /** 動かない灯り。場所と、届く距離。 */
+  #lamps: number[][] = [];
   #lengths = new Map<Shape, number>();
   #view: Matrix = place([0, 0, 0]);
 
   /** WebGL2 を使えなければ例外。 */
-  constructor(canvas: HTMLCanvasElement, sky: Vec) {
+  constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { antialias: true, powerPreference: "high-performance" });
     if (!gl) throw new Error("WebGL2 を使えない");
     this.#canvas = canvas;
     this.#gl = gl;
-    this.sky = sky;
     this.#prepare();
     // スマートフォンでは、画面を離れている間に、描画の道具を取り上げられることがある。
     canvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
@@ -100,10 +104,14 @@ export class Painter {
   /** 動かないもの。1 度だけ送る。 */
   setFixed(parts: Parts): void {
     this.#fixed = parts;
+    this.#lamps = [...parts.data.values()].flatMap(({ numbers, count }) => Array.from({ length: count }, (_, i) => numbers.subarray(i * STRIDE, (i + 1) * STRIDE)))
+      .filter((part) => part[19]! > 0.85)
+      .map((part) => [part[12]!, part[13]!, part[14]!, Math.min(10, 4 + 9 * Math.hypot(part[0]!, part[1]!, part[2]!))]);
     this.#send(this.#still, parts, this.#gl.STATIC_DRAW);
   }
 
-  draw({ eye, target }: Camera, parts: Parts): void {
+  /** people は、人の立っている所。暗いときに、その周りを照らす。 */
+  draw({ eye, target }: Camera, parts: Parts, day: Daylight, people: Vec[]): void {
     const gl = this.#gl;
     if (gl.isContextLost()) return;
     this.#send(this.#moving, parts, gl.DYNAMIC_DRAW);
@@ -123,20 +131,30 @@ export class Painter {
     this.#view = multiply(perspective(width / height), lookAt(eye, basis));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
-    const sky: Vec = [this.sky[0] * PAPER[0], this.sky[1] * PAPER[1], this.sky[2] * PAPER[2]];
+    const sky: Vec = [day.sky[0] * PAPER[0], day.sky[1] * PAPER[1], day.sky[2] * PAPER[2]];
     gl.clearColor(...sky, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.#drawSky(basis, width / height, sky);
+    this.#drawSky(basis, width / height, sky, day);
     this.#main.use();
     this.#main.matrix("view", this.#view);
     this.#main.matrix("sun", sun);
     this.#main.vector("eye", eye);
     this.#main.vector("sky", sky);
     gl.uniform1f(this.#main.location("cell"), DOT * ratio);
+    this.#main.vector("tint", day.tint);
+    gl.uniform1f(this.#main.location("dark"), day.dark);
+    gl.uniform4fv(this.#main.location("lamps"), this.#nearLamps(target, people));
     this.#drawAll(this.#main.location("sketch"));
     this.#drawOutline(eye, sky);
     this.#drawSigns(eye, parts.signs);
-    this.#drawBloom(eye, basis);
+    this.#drawBloom(eye, basis, day.dark);
+  }
+
+  /** 近い順の灯り。足りない分は、どこにも届かない灯りにする。 */
+  #nearLamps([x, y, z]: Vec, people: Vec[]): Float32Array {
+    const away = (lamp: number[]) => Math.hypot(lamp[0]! - x, lamp[1]! - y, lamp[2]! - z);
+    const all = [...this.#lamps, ...people.map(([px, py, pz]) => [px, py + 1, pz, CARRIED])].sort((a, b) => away(a) - away(b));
+    return new Float32Array(Array.from({ length: LAMPS }, (_, i) => all[i] ?? [0, -1000, 0, 1]).flat());
   }
 
   #drawOutline(eye: Vec, sky: Vec): void {
@@ -187,13 +205,14 @@ export class Painter {
     return texture;
   }
 
-  #drawBloom(eye: Vec, [right, up]: Basis): void {
+  #drawBloom(eye: Vec, [right, up]: Basis, dark: number): void {
     const gl = this.#gl;
     this.#bloom.use();
     this.#bloom.matrix("view", this.#view);
     this.#bloom.vector("eye", eye);
     this.#bloom.vector("right", right);
     this.#bloom.vector("up", up);
+    gl.uniform1f(this.#bloom.location("dark"), dark);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -207,13 +226,16 @@ export class Painter {
     gl.disable(gl.BLEND);
   }
 
-  #drawSky([right, up, back]: Basis, aspect: number, sky: Vec): void {
+  #drawSky([right, up, back]: Basis, aspect: number, sky: Vec, { tint, night, weather }: Daylight): void {
     const gl = this.#gl;
     this.#backdrop.use();
     this.#backdrop.vector("right", right);
     this.#backdrop.vector("up", up);
     this.#backdrop.vector("back", back);
     this.#backdrop.vector("sky", sky);
+    this.#backdrop.vector("tint", tint);
+    gl.uniform1f(this.#backdrop.location("night"), night);
+    gl.uniform1f(this.#backdrop.location("weather"), weather);
     const f = focal(aspect);
     gl.uniform2f(this.#backdrop.location("wide"), aspect / f, 1 / f);
     gl.bindVertexArray(this.#empty);
