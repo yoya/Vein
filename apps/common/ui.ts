@@ -9,29 +9,29 @@ export const outer = (): Window => (window.name === FRAME ? parent : window);
 
 const REASONS: Partial<Record<VeinError["code"], string>> = {
   "invalid-invite": "招待 URL が正しくありません",
-  "unsupported-version": "ページが古いため、この招待を開けません",
-  unreachable: "スーパーノードに繋がりません",
-  "public-off": "このスーパーノードでは、公開ルームを使えません",
-  banned: "退出させられたか、この回線からは入れません",
-  closed: "このルームは、運用者が閉鎖しました",
-  "not-owner": "作成者だけができます",
+  "unsupported-version": "ページのバージョンが古いため、この招待を開けません。ページを再読み込みしてください",
+  unreachable: "サーバーに接続できません",
+  "public-off": "このサーバーでは、公開ルームを利用できません",
+  banned: "退出させられたため、この回線からは参加できません",
+  closed: "このルームは、サーバーの運営者によって閉鎖されました",
+  "not-owner": "この操作ができるのは、ルームの作成者だけです",
   "room-full": "ルームが満員です",
-  "rate-limited": "混み合っています。少し待ってください",
+  "rate-limited": "混み合っています。しばらくしてから、もう一度お試しください",
   "invalid-room-name": "使えない文字が含まれているか、長すぎます",
   "invalid-data": "使えない文字が含まれているか、長すぎます",
   "too-large": "大きすぎます（20 MB まで）",
-  "file-lost": "持っている人がいなくなりました",
-  "file-removed": "送った人が消しました",
+  "file-lost": "ファイルを持っている人が退出したため、受信できません",
+  "file-removed": "送信者が削除しました",
   "mic-denied": "マイクの使用が許可されていません。ブラウザの設定で許可してください",
-  "mic-unavailable": "マイクを使えません。繋がっているか、ほかのアプリが使っていないか確かめてください",
-  busy: "送信待ちが多すぎます。少し待ってください",
-  left: "ルームを離れています",
+  "mic-unavailable": "マイクを使用できません。接続されているか、ほかのアプリで使用中でないかを確認してください",
+  busy: "送信が追いついていません。しばらくしてから、もう一度お試しください",
+  left: "ルームから退出しています",
 };
 
 /** エラーか、その code を、画面に出す文にする。 */
 export function explain(error: unknown): string {
   const code = error instanceof VeinError ? error.code : error;
-  return REASONS[code as VeinError["code"]] ?? `うまくいきませんでした（${code}）`;
+  return REASONS[code as VeinError["code"]] ?? `エラーが発生しました（${code}）`;
 }
 
 export function button(label: string, onclick: () => void): HTMLButtonElement {
@@ -57,12 +57,12 @@ export function askNewName(label: string, current: string, change: (name: string
   dialog.innerHTML = `
     <form>
       <label>${label} <input required maxlength="64" autocomplete="off"></label>
-      <button class="main">決める</button>
+      <button class="main">決定</button>
       <p role="alert"></p>
     </form>`;
   const input = dialog.querySelector("input")!;
   input.value = current;
-  dialog.querySelector("form")!.append(button(also ? "閉じる" : "やめる", () => dialog.close()));
+  dialog.querySelector("form")!.append(button(also ? "閉じる" : "キャンセル", () => dialog.close()));
   if (also) dialog.querySelector(".main")!.before(also);
   dialog.onclose = () => dialog.remove();
   dialog.onsubmit = async (event) => {

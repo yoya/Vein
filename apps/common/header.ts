@@ -18,19 +18,19 @@ export function showHeader(room: Room, invite: string, name: string): void {
       copy.textContent = "コピーしました";
       setTimeout(() => (copy.textContent = "招待 URL をコピー"), 2000);
     } catch {
-      prompt("この URL を相手に渡してください", invite);
+      prompt("この URL を、招待する相手に送ってください", invite);
     }
   });
   const me = profileButton(room, invite, name);
   const roomName = button("", () => askNewName(ROOM_NAME, room.roomName ?? "", (next) => room.setRoomName(next)));
-  Object.assign(roomName, { id: "room", title: "ルーム名を変える" });
+  Object.assign(roomName, { id: "room", title: "ルーム名を変更" });
   if (room.kind === "public") {
     roomName.disabled = true; // 名前で見分けるので、変えられない。
-    roomName.title = room.listed ? "公開ルーム。一覧に載っています" : "公開ルーム。一覧には載っていません";
+    roomName.title = room.listed ? "公開ルーム（一覧に表示中）" : "公開ルーム（一覧には非表示）";
   }
   const app = document.title;
   const showRoomName = () => {
-    roomName.textContent = room.roomName ?? "ルーム名を付ける";
+    roomName.textContent = room.roomName ?? "ルーム名を設定";
     if (!room.roomName) return;
     document.title = `${room.roomName} - ${app}`;
     sessionStorage.setItem(`room@${location.hash}`, room.roomName);

@@ -10,9 +10,9 @@ export function lengthOf(file: Blob): Promise<number> {
     audio.onloadedmetadata = () => {
       const ms = Math.round(audio.duration * 1000);
       if (ms > 0 && ms <= MAX_MS) resolve(ms);
-      else reject("長さが分からないか、3 時間を超えています");
+      else reject("長さを確認できないか、3 時間を超えています");
     };
-    audio.onerror = () => reject("このブラウザでは鳴らせません");
+    audio.onerror = () => reject("このブラウザでは再生できません");
     audio.src = url;
   }).finally(() => URL.revokeObjectURL(url));
 }

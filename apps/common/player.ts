@@ -150,7 +150,7 @@ export class Player {
     const controls = document.createElement("div");
     controls.append(this.#listen, this.#pause, this.#skip, add);
     const note = document.createElement("small");
-    note.textContent = `曲と再生する所は、全員で共通です。曲のファイルは、聴く人に送られ${this.#isBox ? "ます" : "、チャットにも出ます"}。ほかの人に送ってよい曲だけを足してください。${this.#isBox ? "置いた人" : "全員"}がルームを出ると消えます。`;
+    note.textContent = `曲と再生位置は全員で共通です。曲のファイルは、聴く人に送信され${this.#isBox ? "ます" : "、チャットにも表示されます"}。ほかの人に送っても問題のない曲だけを追加してください。${this.#isBox ? "置いた人" : "全員"}がルームを退出すると削除されます。`;
     this.panel.className = "music";
     this.panel.append(this.#title, controls, loudness, this.#songs, problem, note, picker);
     players.add(this);
@@ -158,11 +158,11 @@ export class Player {
     this.update();
   }
 
-  /** 曲を足すボタン。失敗の理由は problem に出す。 */
+  /** 曲を追加するボタン。失敗の理由は problem に出す。 */
   #openPicker(problem: HTMLElement): { add: HTMLButtonElement; picker: HTMLInputElement } {
     const accept = `audio/*,${KINDS.map((kind) => `.${kind}`).join()}`;
     const picker = Object.assign(document.createElement("input"), { type: "file", accept, multiple: true, hidden: true });
-    const add = button("曲を足す", () => picker.click());
+    const add = button("曲を追加", () => picker.click());
     picker.onchange = async () => {
       const chosen = [...picker.files!];
       const source = this.#source; // 送っている間に、別の一覧に移ることがある。
@@ -171,7 +171,7 @@ export class Player {
       add.disabled = true;
       for (const file of chosen) {
         try {
-          if (!source || !sources.has(source)) throw "入れる先が、もうありません";
+          if (!source || !sources.has(source)) throw "追加先がなくなりました";
           await this.#add(source, file);
         } catch (error) {
           problem.textContent = `${file.name}：${typeof error === "string" ? error : explain(error)}`;
@@ -227,13 +227,13 @@ export class Player {
   get label(): string {
     const now = this.#now;
     if (!now) return "";
-    return `♪ ${!this.wanted ? "（消音）" : touched ? "" : "（触れると鳴ります）"}${now.song.name}`;
+    return `♪ ${!this.wanted ? "（ミュート中）" : touched ? "" : "（画面を押すと再生）"}${now.song.name}`;
   }
 
   draw(): void {
     const now = this.#now;
     const songs = this.#source?.list.songs ?? [];
-    const waiting = now && !files.has(now.song.id) ? "曲のファイルを待っています" : "";
+    const waiting = now && !files.has(now.song.id) ? "曲の受信を待っています" : "";
     const state = now && this.wanted && touched ? ` ${states.get(now.song.id) ?? waiting}` : "";
     this.#title.textContent = now
       ? `${now.paused ? "停止中" : "再生中"}：${now.song.name}（${clock(now.position)} / ${clock(now.song.ms)}）${state}`
@@ -241,17 +241,17 @@ export class Player {
     const key = JSON.stringify([songs, now?.song.id, now?.paused, this.wanted, touched]);
     if (key === this.#drawn) return; // 毎秒作り直すと、ボタンを押せないことがある。
     this.#drawn = key;
-    this.#listen.textContent = this.wanted ? "自分だけ消す" : "聴く";
+    this.#listen.textContent = this.wanted ? "自分だけミュート" : "聴く";
     this.#listen.className = this.wanted ? "" : "main";
-    this.#pause.textContent = now?.paused ? "全員で再生" : "全員で停止";
+    this.#pause.textContent = now?.paused ? "再生（全員）" : "停止（全員）";
     this.#pause.disabled = this.#skip.disabled = !now;
     this.#songs.replaceChildren(...songs.map((song) => {
       const item = document.createElement("li");
       const isNow = song.id === now?.song.id;
       if (isNow) item.setAttribute("aria-current", "true");
       const choose = button(`${isNow ? "▶ " : ""}${song.name}`, () => this.#edit((list, time) => playSong(list, song, time)));
-      choose.title = "この曲を、全員で頭から鳴らす";
-      const remove = button("外す", () => {
+      choose.title = "この曲を最初から再生（全員）";
+      const remove = button("削除", () => {
         this.#edit((list, time) => removeSong(list, song.id, time));
         this.#room.removeFile(song.id).catch(() => {}); // 自分が足した曲でなければ、一覧から外すだけ。
       });
@@ -273,7 +273,7 @@ export class Player {
 
   async #add(source: Source, file: File): Promise<void> {
     if (source.list.songs.length >= MAX_SONGS) throw `曲は ${MAX_SONGS} 曲までです`;
-    if (!KINDS.includes(file.name.split(".").pop()!.toLowerCase())) throw "音声のファイルではありません";
+    if (!KINDS.includes(file.name.split(".").pop()!.toLowerCase())) throw "対応していない形式のファイルです";
     const ms = await lengthOf(file);
     const id = await this.#room.sendFile(this.#isBox ? new File([file], file.name, { type: BOX_SONG }) : file);
     files.set(id, { blob: async () => file });
@@ -319,7 +319,7 @@ export class Player {
       if (error.name === "AbortError") return; // すぐに、次の曲に替わったか、止めた。
       if (error.name === "NotAllowedError") touched = false; // もう一度触れてもらう。
       else {
-        states.set(id, "このブラウザでは鳴らせません");
+        states.set(id, "このブラウザでは再生できません");
         urls.delete(id);
       }
       this.draw();

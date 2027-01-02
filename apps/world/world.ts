@@ -51,7 +51,7 @@ try {
   painter.setFixed(land.parts);
 } catch (error) {
   console.error(error);
-  write("このブラウザでは、3D を表示できません（WebGL2 が要ります）。文字と声は使えます");
+  write("このブラウザでは、3D を表示できません（WebGL2 が必要です）。文字と音声は利用できます");
 }
 
 // ---- 人 ----
@@ -108,7 +108,7 @@ const { look } = controls;
 let rising = 0;
 // 決まる前に描き始めるので、後から分かったら入れ替えて、始めの場所に立つ。
 onLand((id) => {
-  if (!Object.hasOwn(LANDS, id)) write("このルームの地形は、この版にはないので、街を表示します。読み込み直すと見られることがあります");
+  if (!Object.hasOwn(LANDS, id)) write("このルームの地形に対応していないバージョンのため、代わりに街を表示しています。再読み込みすると表示できる場合があります");
   get("#map").ariaLabel = `${Object.hasOwn(LANDS, id) ? LANDS[id as keyof typeof LANDS] : LANDS.town}の地図`;
   if (land === landOf(id)) return;
   land = landOf(id);
@@ -230,7 +230,7 @@ boxButton.onclick = () => {
   const { x, y, z, yaw } = mine.pose;
   const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
   const at = land.pushOut(x - s * 1.5 + c * 1.4, y, z - c * 1.5 - s * 1.4);
-  if (land.keepOff?.(at.x, at.z, 1)) return write("ここは動くものの通り道なので、置けません。少し離れてください");
+  if (land.keepOff?.(at.x, at.z, 1)) return write("ここは乗り物などが通るため、置けません。少し離れた場所でお試しください");
   boxes.put(at.x, land.floorAt(at.x, y, at.z), at.z, Math.atan2(x - at.x, z - at.z));
   placeBox(); // すぐに曲を足せるように。
   boxPanel.hidden = false;
@@ -241,7 +241,7 @@ get("#box-close").onclick = () => {
 };
 get("#box-remove").onclick = () => {
   const box = boxes.atHand;
-  if (box && confirm("このミュージックボックスを片付けます。入れた曲も、全員の所から消えます。")) boxes.remove(box);
+  if (box && confirm("このミュージックボックスを片付けますか？ 追加した曲も削除されます。")) boxes.remove(box);
 };
 /** 一番近い 1 台を、置いてある向きと距離から鳴らす。離れたら、操作する欄を閉じる。 */
 function placeBox(): void {

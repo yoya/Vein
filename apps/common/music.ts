@@ -29,7 +29,7 @@ export function startMusic(room: Room): HTMLElement {
     },
   };
   sources.add(source);
-  const player = new Player(room, "bgm", "BGM はまだありません。曲を足すと、全員で同じ所を聴けます。");
+  const player = new Player(room, "bgm", "BGM はまだありません。曲を追加すると、全員で同時に聴けます。");
   hushBgm = (level) => player.hush(level);
   room.on("message", ({ type, data }) => {
     if (type !== BGM) return;

@@ -18,8 +18,8 @@ export const SUPERNODE = params.get("supernode") ?? "ws://127.0.0.1:4848/";
 
 /** 自分の名前を聞いて、覚える。 */
 async function askMyName(ask: Ask, host: string, problem = "", current = savedName(host).name): Promise<string> {
-  const about = `接続先は ${host} です。同じルームの人には、互いの IP アドレスが見えます。名前は、次からは聞きません。`;
-  const name = await ask("サーバーに繋ぐ", about, problem, "自分の名前", current);
+  const about = `接続先は ${host} です。同じルームの参加者には、お互いの IP アドレスが見えます。名前の入力は初回だけです。`;
+  const name = await ask("サーバーに接続", about, problem, "名前", current);
   saveName(host, name);
   return name;
 }
@@ -54,7 +54,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   let roomName = privateName ?? sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
 
   const { ask, close } = openQuestions();
-  const back = button("ルームの一覧に戻る", () => {
+  const back = button("ルーム一覧に戻る", () => {
     history.replaceState(null, "", location.pathname + location.search);
     location.reload();
   });
@@ -68,7 +68,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       return new Promise(() => {});
     }
     if (warn) {
-      await ask(`公開ルーム「${publicName}」に入る`, `接続先は ${host} です。誰でも入れるので、見知らぬ人にも IP アドレスと会話が見えます。スーパーノードの運用者も会話を見ることができます。秘密の話には使わないでください。`);
+      await ask(`公開ルーム「${publicName}」に入る`, `接続先は ${host} です。誰でも参加できるため、知らない人にも IP アドレスと会話が見えます。サーバーの運営者も会話を見ることができます。個人情報や秘密の話は書き込まないでください。`);
     }
     askName = warn = false;
     try {
@@ -104,7 +104,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
       const code = error instanceof VeinError ? error.code : undefined;
       if (code === "invalid-data") askName = true;
       else if (code === "invalid-room-name" && wanted.size > 0) {
-        const next = await ask("ルーム名を変える", "", problem, "ルーム名");
+        const next = await ask("ルーム名を変更", "", problem, "ルーム名");
         if (publicName === undefined) roomName = privateName = next;
         else publicName = next;
       } else {
@@ -141,7 +141,7 @@ function openQuestions(): { ask: Ask; close: () => void } {
       field!.hidden = input.disabled = label === undefined;
       field!.firstElementChild!.textContent = label ?? "";
       input.value = value;
-      submit!.textContent = label ? "決める" : "続ける";
+      submit!.textContent = label ? "決定" : "続ける";
       submit!.toggleAttribute("disabled", false);
       if (!dialog.open) dialog.showModal();
       if (label) input.focus();

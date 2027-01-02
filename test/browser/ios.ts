@@ -141,7 +141,7 @@ async function away(during: () => Promise<void>): Promise<number> {
 
 async function test(supernode: Supernode): Promise<void> {
   /** 2 台で同じアプリを開き、同じルームに入る。"" はチャット。 */
-  const enter = async (sample: string, summary = "自分と 1 人") => {
+  const enter = async (sample: string, summary = "自分とほか 1 人") => {
     const query = `/${sample}?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);
     await pc.until("名前の欄が出る", "!!t.find('dialog[open]')");
@@ -209,12 +209,12 @@ async function test(supernode: Supernode): Promise<void> {
     await sleep(1000); // 遅れて重複が届かないかを見る。
     check((await said(iphone, "長")) === "長1 長2 長3", `順番か数が違う: ${await said(iphone, "長")}`);
     check((await said(pc, "ただいま")) === "ただいま", "重複した");
-    for (const r of both) await r.until("互いに見える", "t.text('summary') === '自分と 1 人'");
+    for (const r of both) await r.until("互いに見える", "t.text('summary') === '自分とほか 1 人'");
     return `${Math.round(gone / 1000)} 秒閉じ、開いてから ${(took / 1000).toFixed(1)} 秒`;
   });
 
   const CROWD = 10;
-  const everyone = `自分と ${CROWD + 1} 人`;
+  const everyone = `自分とほか ${CROWD + 1} 人`;
   /** PC のページの中に 10 人を足し、iPhone も含めて 12 人にする。 */
   const gather = async (sample: string) => {
     await enter(sample);
@@ -249,7 +249,7 @@ async function test(supernode: Supernode): Promise<void> {
     const from = await away(async () => {
       supernode.disconnectAll();
       await pc.run("t.crowd[0].room.send('vein.text', { text: '群1' })");
-      await pc.until("退出とみなす", `t.text('summary') === '自分と ${CROWD} 人'`, 60_000);
+      await pc.until("退出とみなす", `t.text('summary') === '自分とほか ${CROWD} 人'`, 60_000);
       await pc.run("t.crowd[0].room.send('vein.text', { text: '群2' })");
       await pc.run("t.crowd[0].room.send('vein.text', { text: '群3' })");
     });
@@ -279,7 +279,7 @@ async function test(supernode: Supernode): Promise<void> {
     })()`);
     await iphone.until("順番を待つ", "t.text('#talk').startsWith('順番待ち 1 番目')");
     await pc.run("t.crowd[0].room.mic.release()");
-    await iphone.until("順番が来る", "t.text('#talk') === '止める'");
+    await iphone.until("順番が来る", "t.text('#talk') === '話すのをやめる'");
     await pc.until("iPhone が話していると分かる", "[...t.frame.contentDocument.querySelectorAll('#people li.on')].some((li) => li.innerText.includes('iPhone'))");
     await pc.run("t.crowd.splice(0).forEach(({ room }) => room.leave())");
   });
@@ -330,7 +330,7 @@ async function test(supernode: Supernode): Promise<void> {
     await iphone.until("数字が出る", "!!t.find('#code')");
     await pc.until("数字の欄が出る", "!!t.find('form')");
     await pc.run(`(t.find("form input").value = ${JSON.stringify(await iphone.run("t.text('#code')"))}, t.find("form").requestSubmit())`);
-    for (const r of both) await r.until("登録が終わる", "t.text('#about').startsWith('登録しました')");
+    for (const r of both) await r.until("登録が終わる", "t.text('#about').startsWith('登録が完了しました')");
     await enter("", "まだ自分だけ（2 台）");
     await iphone.run("t.say('iPhone の自分から')");
     await pc.until("自分の発言として届く", "[...t.frame.contentDocument.querySelectorAll('#log .mine')].some((li) => li.innerText.includes('iPhone の自分から'))");

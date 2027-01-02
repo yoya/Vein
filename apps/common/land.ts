@@ -73,6 +73,6 @@ export function landField(): { label: HTMLLabelElement; select: HTMLSelectElemen
   const select = document.createElement("select");
   select.append(...Object.entries(LANDS).map(([id, name]) => new Option(name, id)));
   const label = document.createElement("label");
-  label.append("3D の地形（後から変えられません） ", select);
+  label.append("3D の地形（あとから変更できません） ", select);
   return { label, select };
 }

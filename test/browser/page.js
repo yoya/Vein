@@ -374,7 +374,7 @@ const tests = {
 
     // 別のアプリと、同じルームに入る。
     const chat = await start(await page("Dave", "chat", hash));
-    await until("互いに見える", () => chat.text("summary") === "自分と 3 人");
+    await until("互いに見える", () => chat.text("summary") === "自分とほか 3 人");
     chat.find("[name=text]").value = "こんにちは";
     chat.find("#compose").requestSubmit();
     await until("チャットの文字が、ホワイトボードに出る", () => [a, b, c].every((f) => f.text("#text") === "Dave: こんにちは"));
@@ -695,7 +695,7 @@ const tests = {
     page.find("#talk").click();
     await until("また待つ", () => page.text("#talk").startsWith("順番待ち 1 番目"));
     rooms[0].mic.release();
-    await until("順番が来る", () => page.text("#talk") === "止める" && rooms[3].members.length === 4);
+    await until("順番が来る", () => page.text("#talk") === "話すのをやめる" && rooms[3].members.length === 4);
     check(page.find("body").scrollWidth <= 400, "横にはみ出した");
     page.frame.remove();
     for (const room of rooms) room.leave();
@@ -733,7 +733,7 @@ const tests = {
     const { track } = tone(600);
     answer = async () => new MediaStream([track]);
     a.find("#talk").click();
-    await until("話している", () => a.text("#talk") === "止める");
+    await until("話している", () => a.text("#talk") === "話すのをやめる");
     await until("相手に出る", () => b.find("#people li.on"));
     await until("声に合わせて光る", () => b.find("#people li.loud"));
     const slider = b.find("#people input");
@@ -1011,7 +1011,7 @@ const tests = {
     await sleep(500);
     check(a.text("summary") === "まだ自分だけ", "招待を開いただけで、確かめる前に入った");
     await enter(b);
-    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分とほか 1 人"));
 
     const say = (chat, text) => {
       chat.find("[name=text]").value = text;
@@ -1046,17 +1046,17 @@ const tests = {
 
     b.page.location.reload();
     await new Promise((resolve) => (b.frame.onload = resolve));
-    await until("聞かれずに戻る", () => b.text("summary") === "自分と 1 人" && a.text("summary") === "自分と 1 人");
+    await until("聞かれずに戻る", () => b.text("summary") === "自分とほか 1 人" && a.text("summary") === "自分とほか 1 人");
     await until("前の文字も戻る", () => b.text("#log").includes("こんにちは"));
     say(b, "ただいま");
     await until("戻った後も届く", () => a.text("#log").includes("ただいま"));
     const seen = b.text("#log");
     check(seen.split("こんにちは").length === 2, "重複した");
-    check(seen.indexOf("こんにちは") < seen.indexOf("Alice がいます"), "前の文字が、入った知らせより後に出た");
+    check(seen.indexOf("こんにちは") < seen.indexOf("Alice が参加しています"), "前の文字が、入った知らせより後に出た");
     // 元の画像は、読み込み直した人しか持っていなかった。プレビューだけが残る。
     await until("前の画像のプレビューも戻る", () => b.find("#log img[alt='絵.png']")?.naturalWidth === 320);
     b.find("#log small button").click();
-    await until("元の画像は受け取れないと分かる", () => b.text("#log").includes("持っている人がいなくなりました"));
+    await until("元の画像は受け取れないと分かる", () => b.text("#log").includes("ファイルを持っている人が退出したため"));
     check(b.find("#log img[alt='絵.png']"), "失敗したら、プレビューも消えた");
     // 名前を変える。
     const rename = (name) => {
@@ -1068,7 +1068,7 @@ const tests = {
     await until("使えない名前を断る", () => b.text("dialog [role=alert]").includes("使えない文字"));
     rename("Robert");
     await until("自分の名前が変わる", () => myName(b) === "Robert" && !b.find("dialog"));
-    await until("相手にも伝わる", () => a.text("#log").includes("Bob が Robert に名前を変えました"));
+    await until("相手にも伝わる", () => a.text("#log").includes("Bob が Robert に名前を変更しました"));
     a.find("summary").click();
     check(a.text("header ul").includes("Robert"), "一覧の名前が古い");
     a.find("summary").click();
@@ -1086,7 +1086,7 @@ const tests = {
     // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
     const again = await openFrame(`/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
-    await until("聞かれずに入る", () => myName(again) === "Robert" && a.text("summary") === "自分と 2 人");
+    await until("聞かれずに入る", () => myName(again) === "Robert" && a.text("summary") === "自分とほか 2 人");
     await until("後から入っても、ルーム名が分かる", () => again.text("#room") === "<b>作戦会議</b>");
     again.frame.remove();
     // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
@@ -1164,7 +1164,7 @@ const tests = {
     a.find("dialog input").value = name;
     a.find("dialog [type=checkbox]").checked = true;
     a.find("dialog form").requestSubmit();
-    await until("公開ルームに入る前に確かめる", () => inner(a)?.querySelector("dialog[open]")?.textContent.includes("見知らぬ人"));
+    await until("公開ルームに入る前に確かめる", () => inner(a)?.querySelector("dialog[open]")?.textContent.includes("知らない人"));
     check(inner(a).querySelector("dialog label").hidden, "公開ルームに入るときに、名前をまた聞いた");
     inner(a).querySelector("dialog button").click();
     await until("参加中が 2 つになる", () => lists(a)[0].children.length === 2 && pick(a, 0, name) && !inner(a).querySelector("dialog"));
@@ -1262,7 +1262,7 @@ const tests = {
 
     a.page.location.reload();
     await new Promise((resolve) => (a.frame.onload = resolve));
-    await until("読み込み直しても、両方に戻る", () => a.find("#rooms") && lists(a)[0].children.length === 2 && !lists(a)[0].textContent.includes("入る前"));
+    await until("読み込み直しても、両方に戻る", () => a.find("#rooms") && lists(a)[0].children.length === 2 && !lists(a)[0].textContent.includes("接続前"));
     [...lists(a)[0].children].find((li) => li.textContent.includes(name)).querySelector("button:last-child").click();
     await until("出る", () => lists(a)[0].children.length === 1 && lists(b)[0].textContent.includes("1 人"));
     pick(b, 0, name).click();
@@ -1285,7 +1285,7 @@ const tests = {
     const chat = await openChat("Pc", invite);
     usePerson(chat, person);
     await enter(chat);
-    await until("そろう", () => [plain, phone, other].every((r) => r.members.length === 3) && chat.text("summary") === "自分（2 台）と 2 人");
+    await until("そろう", () => [plain, phone, other].every((r) => r.members.length === 3) && chat.text("summary") === "自分（2 台）とほか 2 人");
     const seen = (name) => plain.members.filter((m) => m.name === name).map((m) => m.person);
     check(seen("Pc")[0] && seen("Pc")[0] === phone.person, "同じ鍵なのに、同じ人に見えない");
     check(seen("Phone").includes(phone.person) && seen("Phone").includes(other.person) && phone.person !== other.person, "名前が同じだけの人と見分けられない");
@@ -1323,7 +1323,7 @@ const tests = {
     usePerson(c, createPersonKey()); // 後から登録したタブ。
     await enter(c);
     // 名前が同じだけの Ann は、ほかの人のまま。
-    await until("自分にまとまる", () => [a, b, c].every((x) => x.text("summary") === "自分（3 台）と 1 人"));
+    await until("自分にまとまる", () => [a, b, c].every((x) => x.text("summary") === "自分（3 台）とほか 1 人"));
     check([a, b, c].every((x) => x.page.document.querySelectorAll("header details li").length === 1), "自分が一覧に出た");
     b.find("[name=text]").value = "別のタブから";
     b.find("#compose").requestSubmit();
@@ -1331,7 +1331,7 @@ const tests = {
     await plain.send("vein.text", { text: "別の人から" });
     await until("別の人の発言が出る", () => [...a.page.document.querySelectorAll("#log li:not(.mine)")].some((li) => li.textContent.includes("別の人から")));
     b.frame.remove();
-    await until("閉じたタブは数えない", () => a.text("summary") === "自分（2 台）と 1 人");
+    await until("閉じたタブは数えない", () => a.text("summary") === "自分（2 台）とほか 1 人");
     for (const x of [a, c]) x.frame.remove();
   },
 
@@ -1467,7 +1467,7 @@ const tests = {
     const b = await open("Ben", 3_600_000);
     choose(a.page, a.find("#music [type=file]"), [wav(a.page, "一曲目.wav", 60), wav(a.page, "二曲目.wav", 50), new a.page.File(["x"], "悪い.exe")]);
     await until("一覧が伝わる", () => b.songs().join() === "▶ 一曲目,二曲目");
-    await until("違う種類は断る", () => a.find("#music [role=alert]").textContent.includes("音声のファイルではありません"));
+    await until("違う種類は断る", () => a.find("#music [role=alert]").textContent.includes("対応していない形式のファイルです"));
     check(a.audio.paused && b.audio.paused, "画面に触れる前に鳴った");
 
     a.touch();
@@ -1483,10 +1483,10 @@ const tests = {
 
     b.press("次の曲");
     await until("両方が次の曲に替わる", () => together(0.2) && a.audio.duration === 50 && a.songs()[1] === "▶ 二曲目");
-    b.press("全員で停止");
+    b.press("停止（全員）");
     await until("両方が止まる", () => a.audio.paused && b.audio.paused && a.find("#music p").textContent.startsWith("停止中"));
     const stopped = a.audio.currentTime;
-    a.press("全員で再生");
+    a.press("再生（全員）");
     await until("続きから鳴る", () => together(stopped - 0.2));
 
     // 足した人が抜けても続く。後から来た人は、残った人から受け取る。
@@ -1500,12 +1500,12 @@ const tests = {
     await until("触れたほうだけで鳴る", () => c.audio.paused && !d.audio.paused);
     c.touch();
     await until("元に戻る", () => !c.audio.paused && d.audio.paused);
-    b.press("自分だけ消す");
+    b.press("自分だけミュート");
     await until("自分だけ消える", () => b.audio.paused && !c.audio.paused);
     b.press("聴く");
     await until("また鳴る", () => !b.audio.paused);
     for (const left of [1, 0]) {
-      [...c.page.document.querySelectorAll("#music li button")].find((x) => x.textContent === "外す").click();
+      [...c.page.document.querySelectorAll("#music li button")].find((x) => x.textContent === "削除").click();
       await until("一覧から消える", () => b.songs().length === left && c.songs().length === left);
     }
     await until("鳴り止む", () => b.audio.paused && c.audio.paused);
@@ -1522,7 +1522,7 @@ const tests = {
     sessionStorage.clear();
     const query = `?supernode=${encodeURIComponent(config.main)}`;
     const first = await openFrame(`/${query}`);
-    await until("名前を聞く", () => first.text("dialog label").trim() === "自分の名前");
+    await until("名前を聞く", () => first.text("dialog label").trim() === "名前");
     first.find("dialog input").value = "Alice";
     first.find("dialog form").requestSubmit();
     await until("続けて、一覧が出る", () => first.find("#rooms.lobby") && !first.find("dialog") && first.text("#rooms").includes("みんなの広場"));
@@ -1533,7 +1533,7 @@ const tests = {
     again.frame.remove();
     for (const path of ["/chat", "/samples/chat/"]) {
       const old = await openFrame(`${path}${query}${first.page.location.hash}`);
-      await until(`${path} の招待でも、同じルームに入る`, () => old.page.location.pathname === "/" && old.text("summary") === "自分と 1 人");
+      await until(`${path} の招待でも、同じルームに入る`, () => old.page.location.pathname === "/" && old.text("summary") === "自分とほか 1 人");
       old.frame.remove();
       await until("出る", () => first.text("summary") === "まだ自分だけ");
     }
@@ -1546,7 +1546,7 @@ const tests = {
     const { hash } = a.page.location;
     const b = await openChat("Ben", hash);
     await enter(b);
-    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分とほか 1 人"));
     check(!b.find(".icon") && !a.find("#me .icon"), "選ぶ前から出た");
     const choose = (chat, file) => {
       const files = new DataTransfer();
@@ -1565,7 +1565,7 @@ const tests = {
     await until("画像なしで届く", () => b.text("#log").includes("選ぶ前"));
     a.find("#me").click();
     choose(a, new File(["絵ではない"], "a.png", { type: "image/png" }));
-    await until("読めない画像を断る", () => a.text("dialog").includes("画像として読めません"));
+    await until("読めない画像を断る", () => a.text("dialog").includes("画像を読み込めません"));
     // 横長の絵の、真ん中の正方形だけを使う。左から、青、赤、緑、青。
     const wide = Object.assign(document.createElement("canvas"), { width: 1600, height: 800 });
     const paint = wide.getContext("2d");
@@ -1609,7 +1609,7 @@ const tests = {
     // 枠どうしは保存先が同じなので、Ben の名前で戻る。アイコンがあるのは、この人だけ。
     await until("入り直した人のアイコンが届く", () => late.members.length === 2 && late.members.some((m) => m.icon));
     a.find("#me").click();
-    [...a.page.document.querySelectorAll("dialog button")].find((x) => x.textContent === "外す").click();
+    [...a.page.document.querySelectorAll("dialog button")].find((x) => x.textContent === "画像を削除").click();
     await until("外すと、相手からも消える", () => changes.length === 1 && !changes[0].icon);
     await until("自分からも消える", () => !a.find("#me .icon") && localStorage.getItem("icon") === null);
     late.leave();
@@ -1669,7 +1669,7 @@ const tests = {
     await enter(a);
     const b = await openChat("Ben", hash, "/?");
     await enter(b);
-    await until("互いに見える", () => sender.members.length === 2 && b.text("summary") === "自分と 2 人");
+    await until("互いに見える", () => sender.members.length === 2 && b.text("summary") === "自分とほか 2 人");
     const button = (chat, word) => [...chat.frame.contentDocument.querySelectorAll("#log button")].find((x) => x.innerText.includes(word));
 
     const zip = new File([noise(900_000)], "資料.zip", { type: "text/html" });
@@ -1688,9 +1688,9 @@ const tests = {
     check(saved.type === "application/octet-stream", `種類の申告を信じた: ${saved.type}`);
 
     sender.leave();
-    await until("送った人が去る", () => b.text("summary") === "自分と 1 人");
+    await until("送った人が去る", () => b.text("summary") === "自分とほか 1 人");
     button(b, "ダウンロード").click();
-    await until("ほかの人からは届かない", () => b.text("#log").includes("資料.zip 持っている人がいなくなりました"));
+    await until("ほかの人からは届かない", () => b.text("#log").includes("資料.zip ファイルを持っている人が退出したため"));
 
     const pick = (chat, name) => {
       const files = new DataTransfer();
@@ -1701,7 +1701,7 @@ const tests = {
     for (const name of ["動く.exe", "メモ.txt.sh", "名前だけ", "頁.html"]) {
       const before = b.text("#log");
       pick(a, name);
-      await until("断る", () => a.text("#log li:last-child").includes("この種類は送れません"));
+      await until("断る", () => a.text("#log li:last-child").includes("この形式のファイルは送信できません"));
       check(a.text("#log li:last-child").includes(name) && b.text("#log") === before, `${name} を送った`);
     }
     pick(a, "メモ.TXT");
@@ -1714,10 +1714,10 @@ const tests = {
     a.find("[name=file]").files = files.files;
     a.find("[name=file]").dispatchEvent(new Event("change"));
     await until("サムネールが届く", () => b.find("#log img") && a.find("#log li:last-child button"));
-    check(![...b.frame.contentDocument.querySelectorAll("#log button")].some((x) => x.innerText === "消す"), "人のファイルを消せる");
+    check(![...b.frame.contentDocument.querySelectorAll("#log button")].some((x) => x.innerText === "削除"), "人のファイルを消せる");
     a.find("#log li:last-child button").click();
-    await until("相手のサムネールも消える", () => !b.find("#log img") && b.text("#log").includes("送った人がファイルを消しました"));
-    check(!a.find("#log img") && a.text("#log").includes("ファイルを消しました"), "自分の画面に残った");
+    await until("相手のサムネールも消える", () => !b.find("#log img") && b.text("#log").includes("送信者がファイルを削除しました"));
+    check(!a.find("#log img") && a.text("#log").includes("ファイルを削除しました"), "自分の画面に残った");
     check(b.text("#log").includes("メモ.TXT"), "ほかのファイルまで消えた");
     const late = await openChat("Late", hash, "/?");
     if (late.find("dialog")) await enter(late);
@@ -1725,13 +1725,13 @@ const tests = {
     await sleep(1000);
     check(!late.find("#log img"), "消した画像が、後から入った人に見えた");
     late.frame.remove();
-    await until("去る", () => b.text("summary") === "自分と 1 人");
+    await until("去る", () => b.text("summary") === "自分とほか 1 人");
     // 別のアプリは、何でも送ってくる。
     const other = await joinRoom(invite, { profile: { name: "別のアプリ", app: "org.example.other" } });
     all.push(other);
     await until("入る", () => other.members.length === 2);
     await other.sendFile(new File(["中身"], "罠.exe", { type: "image/png" }));
-    await until("受け取れないと分かる", () => b.text("#log").includes("罠.exe：この種類のファイルは受け取れません"));
+    await until("受け取れないと分かる", () => b.text("#log").includes("罠.exe：この形式のファイルは受信できません"));
     for (const c of [a, b]) c.frame.remove();
   },
 
@@ -1742,13 +1742,13 @@ const tests = {
     await enter(a);
     const b = await openChat("Bob", a.page.location.hash, "/built/?");
     await enter(b);
-    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分と 1 人"));
+    await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分とほか 1 人"));
     const voice = await openFrame("/built/voice?name=Carol" + a.page.location.hash);
     await until("音声共有も開ける", () => voice.find("dialog[open]"));
     await enter(voice);
     fakeMicrophone(voice, async () => new MediaStream([tone(600).track]));
     voice.find("#talk").click();
-    await until("マイクを使える", () => voice.text("#talk") === "止める");
+    await until("マイクを使える", () => voice.text("#talk") === "話すのをやめる");
     voice.frame.remove();
     const world = await openFrame("/built/world?name=Dan" + a.page.location.hash);
     await until("3D も開ける", () => world.find("dialog[open]"));

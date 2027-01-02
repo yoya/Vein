@@ -205,11 +205,11 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     const total = joined.reduce((sum, { unread }) => sum + unread, 0);
     if (total > 0) toggle.append(badge(total));
     mine!.replaceChildren(...joined.map((entry) => {
-      const count = entry.room ? `${groupPeople(entry.room).others.length + 1} 人` : "入る前";
+      const count = entry.room ? `${groupPeople(entry.room).others.length + 1} 人` : "接続前";
       const choose = button(entry.name, () => select(entry));
       if (entry === current) choose.ariaCurrent = "true";
       const leave = button("×", () => close(entry));
-      leave.ariaLabel = leave.title = `${entry.name} から出る`;
+      leave.ariaLabel = leave.title = `${entry.name} から退出`;
       return row(choose, ...(entry.unread > 0 ? [badge(entry.unread)] : []), count, leave);
     }));
     const rooms = new Map<string, { members: number; from?: string }>(told);
@@ -228,7 +228,7 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
         forgetPast(invite);
         show();
       });
-      forget.ariaLabel = forget.title = `${name || NO_NAME} を一覧から消す`;
+      forget.ariaLabel = forget.title = `${name || NO_NAME} を一覧から削除`;
       return row(choose, new Date(at).toLocaleDateString([], { month: "numeric", day: "numeric" }), forget);
     }));
     const words = foldName(search.value).split(/\s+/);
@@ -243,10 +243,10 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     create.hidden = !usable;
     search.hidden = !usable && rooms.size === 0;
     note!.textContent = found.length > 0 && usable ? ""
-      : search.value.trim() ? "見つかりません。一覧に載っていないルームには、「公開ルームを作る」で同じ名前を入れると入れます"
+      : search.value.trim() ? "見つかりません。一覧に表示されないルームに参加するには、「公開ルームを作る」で同じ名前を入力してください"
       : !loaded ? "読み込み中…"
-      : usable === undefined ? "スーパーノードに繋がりません"
-      : usable ? "今はありません" : "このスーパーノードでは、公開ルームを使えません";
+      : usable === undefined ? "サーバーに接続できません"
+      : usable ? "公開ルームはありません" : "このサーバーでは、公開ルームを利用できません";
   }
 
   if (first) {
@@ -275,15 +275,15 @@ function askNewRoom(kind: "public" | "private", server: () => string, open: (has
   dialog.innerHTML = `
     <form>
       <h1>${isPublic ? "公開ルームを作る" : "非公開ルームを作る"}</h1>
-      <p>${isPublic ? "ルーム名を知っている人は、誰でも入れます。同じ名前のルームに誰かいれば、そこに入り、地形もそのルームのものになります。" : "招待 URL を渡した人だけが入れます。公開ルームの一覧には載りません。後から入った人には、それまでの会話も見えます。"}</p>
+      <p>${isPublic ? "ルーム名を知っている人は誰でも参加できます。同じ名前のルームがすでに使われている場合は、そのルームに参加します（地形もそのルームのものになります）。" : "招待 URL を知っている人だけが参加できます。公開ルームの一覧には表示されません。あとから参加した人にも、それまでの会話が見えます。"}</p>
       <label>ルーム名 <input required maxlength="64" autocomplete="off"></label>
-      ${isPublic ? '<label><input type="checkbox"> 誰でも見られる一覧に載せる</label>' : ""}
+      ${isPublic ? '<label><input type="checkbox"> 公開ルームの一覧に表示する</label>' : ""}
       <button class="main">作る</button>
     </form>`;
   const [name, listed] = dialog.querySelectorAll("input");
   const { label, select } = landField();
   dialog.querySelector(".main")!.before(label);
-  dialog.querySelector("form")!.append(button("やめる", () => dialog.close()));
+  dialog.querySelector("form")!.append(button("キャンセル", () => dialog.close()));
   dialog.querySelector("form")!.onsubmit = (event) => {
     event.preventDefault();
     dialog.close();

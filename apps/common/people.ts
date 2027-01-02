@@ -69,13 +69,13 @@ export function peopleList(room: Room, report: (problem: string) => void): HTMLE
           show();
         });
       item.append(
-        manage(ids.includes(heir!) ? "引き継ぐ人" : "引き継ぐ人にする", () => {
+        manage(ids.includes(heir!) ? "後任に指定済み" : "後任に指定", () => {
           heir = ids[0]!;
           room.setHeir(heir);
         }),
         manage("退出させる", () => {
           // 同じ回線の人は、自分も含めて、入り直せなくなる。
-          if (confirm(`${name} を退出させます。同じ回線からは 1 時間入れません。`)) ids.forEach((id) => room.kick(id));
+          if (confirm(`${name} を退出させますか？ 同じ回線からは 1 時間参加できなくなります。`)) ids.forEach((id) => room.kick(id));
         }),
       );
     }
@@ -84,7 +84,7 @@ export function peopleList(room: Room, report: (problem: string) => void): HTMLE
   const show = () => {
     const { mine, others } = groupPeople(room);
     const devices = mine.length ? count(mine.length + 1) : "";
-    people.firstElementChild!.textContent = others.length ? `自分${devices}と ${others.length} 人` : `まだ自分だけ${devices}`;
+    people.firstElementChild!.textContent = others.length ? `自分${devices}とほか ${others.length} 人` : `まだ自分だけ${devices}`;
     people.lastElementChild!.replaceChildren(...others.map(row));
   };
   const tabs = new BroadcastChannel("vein-tabs");

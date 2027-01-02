@@ -70,7 +70,7 @@ room.on("message", ({ from, type, data }) => {
 });
 
 document.querySelector<HTMLButtonElement>("#tools button")!.onclick = () => {
-  if (confirm("全員の画面から消えます。消しますか？")) share({ page: page + 1, strokes: [] });
+  if (confirm("全員の画面から消去されます。よろしいですか？")) share({ page: page + 1, strokes: [] });
 };
 
 // ---- 描く ----

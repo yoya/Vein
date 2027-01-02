@@ -38,7 +38,7 @@ export function saveName(host: string, name: string): void {
 export function profileButton(room: Room, invite: string, name: string): HTMLButtonElement {
   const { supernode } = describeInvite(invite);
   const me = button("", () => {
-    askNewName("自分の名前", name, async (next) => {
+    askNewName("名前", name, async (next) => {
       await rename(next);
       saveName(new URL(supernode).host, next);
       outer().dispatchEvent(new CustomEvent(NEW_NAME, { detail: next }));
@@ -66,8 +66,8 @@ export function profileButton(room: Room, invite: string, name: string): HTMLBut
   const showIcon = () => {
     showMe();
     dispatchEvent(new Event(MY_ICON));
-    const choose = button(room.icon ? "画像を変える" : "プロフィール画像を選ぶ", () => picker.click());
-    iconRow.replaceChildren(iconOf(room), choose, ...(room.icon ? [button("外す", () => void changeIcon(undefined))] : []));
+    const choose = button(room.icon ? "画像を変更" : "プロフィール画像を選ぶ", () => picker.click());
+    iconRow.replaceChildren(iconOf(room), choose, ...(room.icon ? [button("画像を削除", () => void changeIcon(undefined))] : []));
   };
   const changeIcon = async (image: Blob | undefined) => {
     const problem = iconRow.closest("dialog")!.querySelector("[role=alert]")!;
@@ -79,15 +79,15 @@ export function profileButton(room: Room, invite: string, name: string): HTMLBut
       outer().dispatchEvent(new CustomEvent(NEW_ICON, { detail: room.icon }));
     } catch (error) {
       const unreadable = error instanceof VeinError && error.code === "invalid-data";
-      problem.textContent = unreadable ? "画像として読めません" : explain(error);
+      problem.textContent = unreadable ? "画像を読み込めません" : explain(error);
     }
   };
 
   const about = document.createElement("p");
-  about.textContent = "画像は、小さく縮めて、ルームの全員に見せます。名前のほかは、選ぶとすぐに変わります。";
+  about.textContent = "画像は縮小され、ルームの全員に表示されます。名前以外の変更は、すぐに反映されます。";
   const devices = document.createElement("p");
   const href = `device?${new URLSearchParams({ supernode })}`;
-  devices.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: "端末の登録と一覧" }));
+  devices.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: "端末の登録と管理" }));
   const settings = document.createElement("div");
   settings.className = "profile";
   settings.append(iconRow, picker, ...avatarFields(), about, devices);

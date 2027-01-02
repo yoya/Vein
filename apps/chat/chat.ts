@@ -15,7 +15,7 @@ const room = await enterRoom("org.example.chat");
 
 /** 自分のほかの端末は、自分として見せる。 */
 const addTheirs = (from: Member, content: string, at: Date) =>
-  isMine(room, from) ? addPost("自分（ほかの端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
+  isMine(room, from) ? addPost("自分（別の端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
 
 // ---- 文字 ----
 
@@ -28,7 +28,7 @@ compose.onsubmit = async (event) => {
     const sending = room.send("vein.text", { text: text.value });
     text.value = "";
     await sending;
-    if (room.members.length === 0) post.append("（まだ自分だけです。後から来た人に届きます）");
+    if (room.members.length === 0) post.append("（まだほかの参加者がいません。あとから参加した人に届きます）");
   } catch (error) {
     post.append(`（${explain(error)}）`);
   }
@@ -57,7 +57,7 @@ picker.onchange = async () => {
   const progress = document.createElement("small");
   post.append(file.type.startsWith("image/") ? picture(file, file.name) : `${file.name} `, progress);
   if (!isAllowed(file.name)) {
-    progress.textContent = "この種類は送れません。画像・テキスト・音声・動画・アーカイブだけです";
+    progress.textContent = "この形式のファイルは送信できません。送信できるのは、画像・テキスト・音声・動画・圧縮ファイルです";
     return;
   }
   const received = new Set<string>();
@@ -69,11 +69,11 @@ picker.onchange = async () => {
         progress.textContent = ratio < 1 ? `送信中 ${percent(ratio)}` : `${received.size} 人に届きました`;
       },
     });
-    progress.textContent = "求められたら渡します。このページは開いておいてください";
-    const remove = button("消す", async () => {
+    progress.textContent = "相手がダウンロードするときに送信します。このページは開いたままにしてください";
+    const remove = button("削除", async () => {
       try {
         await room.removeFile(id);
-        post.textContent = "ファイルを消しました";
+        post.textContent = "ファイルを削除しました";
       } catch (error) {
         remove.replaceWith(explain(error));
       }
@@ -86,14 +86,14 @@ picker.onchange = async () => {
 
 /** 届いたファイルの表示。送った人が消したら、消す。 */
 const shown = new Map<string, HTMLElement>();
-room.on("file-remove", ({ id }) => shown.get(id)?.replaceChildren("送った人がファイルを消しました"));
+room.on("file-remove", ({ id }) => shown.get(id)?.replaceChildren("送信者がファイルを削除しました"));
 
 room.on("file", (file) => {
   if (isBoxSong(file)) return; // 3D で、置いた所の近くにいる人だけが聴く。
   const post = addTheirs(file.from, "", file.at);
   shown.set(file.id, post);
   if (!isAllowed(file.name)) {
-    post.textContent = `${file.name}：この種類のファイルは受け取れません`;
+    post.textContent = `${file.name}：この形式のファイルは受信できません`;
     return;
   }
   const thumbnail = file.preview && picture(file.preview, file.name);
@@ -122,11 +122,11 @@ room.on("file", (file) => {
 
 // ---- 出入り ----
 
-room.on("member-join", (member) => addPost("", `${isMine(room, member) ? "自分のほかの端末" : member.name} がいます`, "note"));
-room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変えました`, "note"));
+room.on("member-join", (member) => addPost("", `${isMine(room, member) ? "自分の別の端末" : member.name} が参加しています`, "note"));
+room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変更しました`, "note"));
 room.on("room-rename", ({ name }) => addPost("", `ルーム名は「${name}」です`, "note"));
-room.on("member-leave", (member) => addPost("", `${isMine(room, member) ? "自分のほかの端末" : member.name} が出ました`, "note"));
-room.on("gap", ({ from, count }) => addPost("", `${from.name} からの ${count} 件が届きませんでした`, "note"));
+room.on("member-leave", (member) => addPost("", `${isMine(room, member) ? "自分の別の端末" : member.name} が退出しました`, "note"));
+room.on("gap", ({ from, count }) => addPost("", `${from.name} からのメッセージ ${count} 件を受信できませんでした`, "note"));
 room.on("closed", () => compose.remove());
 
 // ---- 表示 ----

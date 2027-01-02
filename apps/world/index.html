@@ -55,16 +55,16 @@
         <option value="" hidden>動き</option>
         <option value="wave">手を振る</option>
         <option value="dance">踊る・やめる</option>
-        <option value="jump">跳ぶ（スペース）</option>
+        <option value="jump">ジャンプ（スペース）</option>
       </select>
       <button id="box" title="目の前にミュージックボックスを置く。近くでは、曲を選ぶ">♪ 置く</button>
       <span id="near" role="status"></span>
     </div>
-    <form id="say"><input maxlength="500" autocomplete="off" placeholder="全員に話しかける（Enter）" aria-label="メッセージ"><button class="main">送る</button></form>
+    <form id="say"><input maxlength="500" autocomplete="off" placeholder="全員へのメッセージ（Enter）" aria-label="メッセージ"><button class="main">送信</button></form>
   </div>
   <button id="map" aria-label="地図" aria-expanded="false" title="地図（M）">
     <canvas></canvas>
-    <span><i class="me"></i>自分<i class="close"></i>近くの人<i class="far"></i>ほかの人　声は輪の中まで　♪ ミュージックボックス</span>
+    <span><i class="me"></i>自分<i class="close"></i>近くの人<i class="far"></i>ほかの人　円の中まで声が届きます　♪ ミュージックボックス</span>
   </button>
 </div>
 <script type="module" src="apps/world/world.ts"></script>

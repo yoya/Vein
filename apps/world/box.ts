@@ -74,7 +74,7 @@ export class Boxes {
 
   constructor(room: Room) {
     this.#room = room;
-    this.player = new Player(room, "box", "まだ曲がありません。足すと、近くの人に聞こえます。");
+    this.player = new Player(room, "box", "まだ曲がありません。曲を追加すると、近くにいる人に聞こえます。");
     room.on("message", ({ type, data }) => type === BOX && this.#set(data));
     room.on("member-join", ({ nodeId, types }) => {
       if (isGiver(room, nodeId, types, BOX)) for (const box of this.#all.values()) this.#send(box, nodeId);

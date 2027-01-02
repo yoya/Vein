@@ -23,8 +23,8 @@ talk.onclick = async () => {
 };
 // 人数の多いルームでは、同時に話せる人数が決まっていて、順番を待つことがある。
 room.on("mic", ({ on, waiting, full }) => {
-  if (on) talk.textContent = "止める";
-  else if (waiting > 0) talk.textContent = `順番待ち ${waiting} 番目（押すとやめる）`;
+  if (on) talk.textContent = "話すのをやめる";
+  else if (waiting > 0) talk.textContent = `順番待ち ${waiting} 番目（押すとキャンセル）`;
   else talk.textContent = full ? "話す（順番を待つ）" : "話す";
 });
 
@@ -32,7 +32,7 @@ room.on("mic", ({ on, waiting, full }) => {
 
 const audio = new AudioContext();
 const sound = document.createElement("p");
-sound.textContent = "画面に触れると、音が出ます";
+sound.textContent = "画面を押すと、音声が再生されます";
 const showSound = () => (sound.hidden = audio.state === "running");
 note.after(sound);
 showSound();
@@ -65,7 +65,7 @@ room.on("speakers", (speakers) => {
   for (const [nodeId, { item }] of rows) {
     const on = speakers.some((s) => s.nodeId === nodeId);
     item.classList.toggle("on", on);
-    item.querySelector("span")!.textContent = on ? "マイク入" : "マイク切";
+    item.querySelector("span")!.textContent = on ? "マイク オン" : "マイク オフ";
   }
 });
 
@@ -82,7 +82,7 @@ setInterval(() => {
 room.on("member-join", (member: Member) => {
   const { nodeId } = member;
   const item = document.createElement("li");
-  item.innerHTML = `<b></b> <span>マイク切</span> <label>音量 <input type="range" min="0" max="2" step="0.1" value="1"></label>`;
+  item.innerHTML = `<b></b> <span>マイク オフ</span> <label>音量 <input type="range" min="0" max="2" step="0.1" value="1"></label>`;
   showName(item.querySelector("b")!, member);
   const volume = new GainNode(audio);
   volume.connect(audio.destination);
