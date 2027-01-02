@@ -66,7 +66,7 @@ export class Controls {
   step(seconds: number): Step {
     const [x, y] = [this.#held("ArrowLeft", "ArrowRight"), this.#held("ArrowUp", "ArrowDown")];
     const looking = this.#keys.has("AltLeft") || this.#keys.has("AltRight");
-    if (looking) this.#turn(-x * TURN * seconds, y * TURN * 0.6 * seconds);
+    if (looking) this.#turn(x * TURN * seconds, -y * TURN * 0.6 * seconds); // 押した向きへ、カメラが動く。
     return {
       right: Math.sign(this.#held("KeyA", "KeyD") + (looking ? 0 : x)) + this.#stick.x,
       back: Math.sign(this.#held("KeyW", "KeyS") + (looking ? 0 : y)) + this.#stick.y,

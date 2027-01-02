@@ -799,7 +799,7 @@ const tests = {
     press("keydown", "ArrowDown");
     await until("矢印だけなら歩く", () => Math.hypot(last().x - stood.x, last().z - stood.z) > 1);
     press("keyup", "ArrowDown");
-    const turned = Math.atan2(Math.sin(stood.yaw - last().yaw), Math.cos(stood.yaw - last().yaw)); // 右が正。
+    const turned = Math.atan2(Math.sin(last().yaw - stood.yaw), Math.cos(last().yaw - stood.yaw)); // → で、カメラが右へ回り込む向きが正。
     check(turned > 0.8 && turned < 2.6, `見る向きが変わっていない: ${turned}`);
 
     const { x, z } = last();
