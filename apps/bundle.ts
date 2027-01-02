@@ -10,16 +10,16 @@ const FOLDERS = ["src/client", "src/protocol", "apps/common", "apps/chat", "apps
 const LOCAL = '"ws://127.0.0.1:4848/"';
 
 /** 画面の URL と、apps/ の中の置き場所。HTML の中のパスは、この URL から見たもの。 */
-export const PAGES: Record<string, string> = { "/": "chat", "/voice": "voice", "/board": "board", "/world": "world", "/device": "device" };
+export const PAGES: Record<string, string> = { "/": "world", "/chat": "chat", "/voice": "voice", "/board": "board", "/device": "device" };
 
 /** 起動したときに案内する画面の、名前と URL の末尾。 */
-export const APPS = [["チャット", ""], ["音声共有", "voice"], ["ホワイトボード", "board"], ["3D ワールド", "world"]] as const;
+export const APPS = [["3D ワールド", ""], ["チャット", "chat"], ["音声共有", "voice"], ["ホワイトボード", "board"]] as const;
 
-/** 前の URL（/chat や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
+/** 前の URL（/world や /samples/voice/ など）なら、今の URL を返す。招待の # から後ろは、ブラウザが引き継ぐ。 */
 export function movedTo(url: string): string | undefined {
-  if (/^\/chat(\?|$)/.test(url)) return url.replace("chat", "");
+  if (/^\/world(\?|$)/.test(url)) return url.replace("world", "");
   const [, page, query] = /^\/samples\/(chat|voice|board|device)\/(?:index\.html)?(\?.*)?$/.exec(url) ?? [];
-  return page && `/${page === "chat" ? "" : page}${query ?? ""}`;
+  return page && `/${page}${query ?? ""}`;
 }
 
 /** 画面を配るときに付ける。ほかのサイトに埋め込まれて、知らずに「入る」を押させられるのも防ぐ。自分自身は、左の欄で選んだルームを重ねるために埋め込む。 */
@@ -30,7 +30,7 @@ export const PAGE_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
-/** 戻り値は、voice.html や apps/chat/chat.js のようなパスと中身の組。チャットは index.html。supernode は、ルームを作るときの接続先。 */
+/** 戻り値は、voice.html や apps/chat/chat.js のようなパスと中身の組。3D ワールドは index.html。supernode は、ルームを作るときの接続先。 */
 export async function bundleApps(supernode: string): Promise<Map<string, string>> {
   const files = new Map<string, string>();
   for (const folder of FOLDERS) {
@@ -42,7 +42,7 @@ export async function bundleApps(supernode: string): Promise<Map<string, string>
         text = text.replace(/((?:from |import |new URL\()"\.[^"]*|src="[^"]*)\.ts"/g, '$1.js"');
         text = text.replace(LOCAL, () => JSON.stringify(supernode));
       }
-      const page = file === "index.html" && folder.replace("apps/", "").replace("chat", "index");
+      const page = file === "index.html" && folder.replace("apps/", "").replace("world", "index");
       files.set(page ? `${page}.html` : `${folder}/${file.replace(/\.ts$/, ".js")}`, text);
     }
   }

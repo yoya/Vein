@@ -5,7 +5,7 @@ import type { IncomingFile, Room } from "../../src/client/index.ts";
 import { isAppleLossless, lengthOf, silence } from "./audio-file.ts";
 import { MAX_NAME, MAX_SONGS, addSong, nowPlaying, playSong, removeSong, songAfter, togglePause } from "./playlist.ts";
 import type { Playlist, Song } from "./playlist.ts";
-import { button, explain } from "./ui.ts";
+import { SOUNDS, button, explain, isQuiet, outer } from "./ui.ts";
 
 /** 追加できる拡張子と、鳴らすときの MIME 型。 */
 const KINDS = new Map([
@@ -168,6 +168,7 @@ export class Player {
     this.panel.className = "music";
     this.panel.append(this.#title, this.#listen, controls, loudness, this.#songs, problem, note, picker);
     players.add(this);
+    if (!isBox) outer().addEventListener(SOUNDS, () => this.update());
     room.on("closed", () => this.follow(undefined));
     this.update();
   }
@@ -323,7 +324,8 @@ export class Player {
 
   #play(now: ReturnType<typeof nowPlaying>): void {
     const { audio } = this;
-    if (!this.#wanted || !touched || !now || now.paused || now.position < 0 || !ready(now.song)) return audio.pause();
+    const quiet = !this.#isBox && isQuiet("bgm");
+    if (quiet || !this.#wanted || !touched || !now || now.paused || now.position < 0 || !ready(now.song)) return audio.pause();
     const { id } = now.song;
     if (this.#loaded !== id) {
       this.#loaded = id;

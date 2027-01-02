@@ -1,7 +1,7 @@
 // 文字とファイルのチャット。
 
 import { enterRoom } from "../common/enter.ts";
-import { isMine } from "../common/people.ts";
+import { groupPeople, isMine, isMyView } from "../common/people.ts";
 import { isBoxSong } from "../common/player.ts";
 import { MY_ICON } from "../common/profile.ts";
 import { button, explain, iconOf } from "../common/ui.ts";
@@ -15,7 +15,7 @@ const room = await enterRoom("org.example.chat");
 
 /** 自分のほかの端末は、自分として見せる。 */
 const addTheirs = (from: Member, content: string, at: Date) =>
-  isMine(room, from) ? addPost("自分（別の端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
+  isMine(room, from) ? addPost(isMyView(from.nodeId) ? "自分" : "自分（別の端末）", content, "mine", at, from) : addPost(from.name, content, "", at, from);
 
 // ---- 文字 ----
 
@@ -28,7 +28,7 @@ compose.onsubmit = async (event) => {
     const sending = room.send("vein.text", { text: text.value });
     text.value = "";
     await sending;
-    if (room.members.length === 0) post.append("（まだほかの参加者がいません。あとから参加した人に届きます）");
+    if (groupPeople(room).others.length === 0) post.append("（まだほかの参加者がいません。あとから参加した人に届きます）");
   } catch (error) {
     post.append(`（${explain(error)}）`);
   }
@@ -122,10 +122,10 @@ room.on("file", (file) => {
 
 // ---- 出入り ----
 
-room.on("member-join", (member) => addPost("", `${isMine(room, member) ? "自分の別の端末" : member.name} が参加しています`, "note"));
+room.on("member-join", (member) => isMine(room, member) || addPost("", `${member.name} が参加しています`, "note"));
 room.on("member-rename", ({ member, oldName }) => addPost("", `${oldName || "名前不明"} が ${member.name} に名前を変更しました`, "note"));
 room.on("room-rename", ({ name }) => addPost("", `ルーム名は「${name}」です`, "note"));
-room.on("member-leave", (member) => addPost("", `${isMine(room, member) ? "自分の別の端末" : member.name} が退出しました`, "note"));
+room.on("member-leave", (member) => isMine(room, member) || addPost("", `${member.name} が退出しました`, "note"));
 room.on("gap", ({ from, count }) => addPost("", `${from.name} からのメッセージ ${count} 件を受信できませんでした`, "note"));
 room.on("closed", () => compose.remove());
 

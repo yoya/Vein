@@ -241,7 +241,7 @@ function finish(room: Room): void {
   // 招待は 1 回で使い終わる。残すと、読み込み直したときに、来ない相手を待ってしまう。
   history.replaceState(null, "", location.pathname + location.search);
   about.textContent = "登録が完了しました。すでに開いているチャットなどは、再読み込みすると反映されます。";
-  step.replaceChildren(Object.assign(document.createElement("a"), { href: `./${location.search}`, textContent: "チャットを開く" }));
+  step.replaceChildren(Object.assign(document.createElement("a"), { href: `./${location.search}`, textContent: "3DChat を開く" }));
 }
 
 function main(element: HTMLButtonElement): HTMLButtonElement {

@@ -1,6 +1,8 @@
 // 音を、鳴っている方向と距離から聞こえるようにする。近くの人の声と、ミュージックボックスに使う。
 
 import type { Room } from "../../src/client/index.ts";
+import { isMine } from "../common/people.ts";
+import { SOUNDS, isQuiet, outer } from "../common/ui.ts";
 
 /** 声が届く距離。 */
 export const HEARING = 20;
@@ -22,15 +24,22 @@ interface Voice {
 
 export class Sound {
   readonly #audio = new AudioContext();
+  /** 人の声をまとめて出す所。 */
+  readonly #speaker = new GainNode(this.#audio);
   readonly #ear: () => Ear;
   readonly #voices = new Map<string, Voice>();
   readonly #wave = new Float32Array(512);
 
   constructor(room: Room, ear: () => Ear) {
     this.#ear = ear;
+    this.#speaker.connect(this.#audio.destination);
+    const setQuiet = () => (this.#speaker.gain.value = isQuiet("voice") ? 0 : 1);
+    setQuiet();
+    outer().addEventListener(SOUNDS, setQuiet);
     // ブラウザは、利用者が触れるまで音を出させない。iPhone では、電話などの後にも止まる。
     for (const event of ["click", "touchend", "keydown"]) document.addEventListener(event, () => this.#audio.resume().catch(() => {}));
-    room.on("audio", ({ from, stream }) => this.#hear(from.nodeId, stream));
+    // 自分の別の画面や端末から話した声は、返さない。
+    room.on("audio", ({ from, stream }) => isMine(room, from) || this.#hear(from.nodeId, stream));
     room.on("speakers", (speakers) => {
       for (const nodeId of this.#voices.keys()) if (!speakers.some((s) => s.nodeId === nodeId)) this.#hush(nodeId);
     });
@@ -38,7 +47,7 @@ export class Sound {
 
   /** 曲などを、置いた所から鳴らす。full までは小さくならず、limit で聞こえなくなる。 */
   place(element: HTMLAudioElement, full: number, limit: number): PannerNode {
-    const panner = this.#openPanner(full, limit);
+    const panner = this.#openPanner(full, limit, this.#audio.destination);
     this.#audio.createMediaElementSource(element).connect(panner);
     return panner;
   }
@@ -63,15 +72,15 @@ export class Sound {
   }
 
   /** 聞く側を原点に固定し、相手を自分から見た位置に置く。AudioListener の位置は、使えないブラウザがあるため。 */
-  #openPanner(refDistance: number, maxDistance: number): PannerNode {
+  #openPanner(refDistance: number, maxDistance: number, to: AudioNode): PannerNode {
     const panner = new PannerNode(this.#audio, { panningModel: "HRTF", distanceModel: "linear", refDistance, maxDistance, positionZ: -1 });
-    panner.connect(this.#audio.destination);
+    panner.connect(to);
     return panner;
   }
 
   #hear(nodeId: string, stream: MediaStream): void {
     this.#hush(nodeId);
-    const panner = this.#openPanner(2, HEARING);
+    const panner = this.#openPanner(2, HEARING, this.#speaker);
     const meter = new AnalyserNode(this.#audio, { fftSize: this.#wave.length });
     const source = this.#audio.createMediaStreamSource(stream);
     source.connect(panner);

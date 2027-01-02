@@ -4,9 +4,28 @@ import type { Room } from "../../src/client/index.ts";
 import { startMusic } from "./music.ts";
 import { peopleList } from "./people.ts";
 import { profileButton } from "./profile.ts";
-import { askNewName, button, explain } from "./ui.ts";
+import { FRAME, VIEW, askNewName, button, explain, outer } from "./ui.ts";
+
+/** このページのアプリ。URL の最後の部分で、3DChat は空。 */
+export const pageName = () => location.pathname.split("/").at(-1)!;
 
 export const ROOM_NAME = "ルーム名（全員に見えます）";
+
+/** 同じルームを、別のアプリで見るタブ。今の画面は、裏で動かし続ける。 */
+export function appTabs(): HTMLElement {
+  const tabs = document.createElement("nav");
+  for (const [label, page] of [["3DChat", ""], ["Chat", "chat"], ["Voice", "voice"], ["Canvas", "board"]] as const) {
+    const tab = Object.assign(document.createElement("a"), { href: `./${page}${location.search}${location.hash}`, textContent: label });
+    if (page === pageName()) tab.ariaCurrent = "page";
+    tab.onclick = (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return; // ブラウザの別のタブで開く。
+      event.preventDefault();
+      outer().dispatchEvent(new CustomEvent(VIEW, { detail: { page, frame: window.name === FRAME ? window.frameElement : undefined } }));
+    };
+    tabs.append(tab);
+  }
+  return tabs;
+}
 
 export function showHeader(room: Room, invite: string, name: string): void {
   const status = document.createElement("span");
@@ -35,14 +54,7 @@ export function showHeader(room: Room, invite: string, name: string): void {
     document.title = `${room.roomName} - ${app}`;
     sessionStorage.setItem(`room@${location.hash}`, room.roomName);
   };
-  // 別のアプリからも、同じルームに入れる。
-  const others = document.createElement("nav");
-  for (const [label, page] of [["Chat", ""], ["Voice", "voice"], ["Canvas", "board"], ["3DChat", "world"]] as const) {
-    if (location.pathname.endsWith(`/${page}`)) continue;
-    const href = `./${page}${location.hash}`;
-    others.append(Object.assign(document.createElement("a"), { href, target: "_blank", textContent: label }), " ");
-  }
-  document.querySelector("header")!.replaceChildren(roomName, copy, me, peopleList(room, report), startMusic(room), others, status);
+  document.querySelector("header")!.replaceChildren(roomName, copy, me, peopleList(room, report), startMusic(room), status, appTabs());
 
   room.on("room-rename", showRoomName);
   room.on("reconnecting", () => report("再接続中…"));

@@ -7,6 +7,18 @@ export const FRAME = "vein-room";
 /** 一番外側のページ。開いているルームすべてに、同じことを伝えるときに使う。 */
 export const outer = (): Window => (window.name === FRAME ? parent : window);
 
+/** 上の欄のタブで、同じルームの別のアプリを見たいときに、一番外側のページへ伝える。detail は {page, frame}。 */
+export const VIEW = "vein-view";
+/** 音を鳴らす画面が替わったことを、一番外側のページが伝える。 */
+export const SOUNDS = "vein-sounds";
+/** 画面の外枠。黙る音の種類を、data-quiet に入れる。 */
+export const shell = (frame?: HTMLIFrameElement): HTMLElement => frame ?? document.documentElement;
+/** 同じルームの別のアプリが鳴らしているので、二重に鳴らないように、このページでは黙るか。 */
+export function isQuiet(sound: "bgm" | "voice"): boolean {
+  const frame = window.name === FRAME ? (window.frameElement as HTMLIFrameElement | null) : undefined;
+  return shell(frame ?? undefined).dataset.quiet?.includes(sound) ?? false;
+}
+
 const REASONS: Partial<Record<VeinError["code"], string>> = {
   "invalid-invite": "招待 URL が正しくありません",
   "unsupported-version": "ページのバージョンが古いため、この招待を開けません。ページを再読み込みしてください",

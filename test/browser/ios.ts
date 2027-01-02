@@ -140,7 +140,7 @@ async function away(during: () => Promise<void>): Promise<number> {
 }
 
 async function test(supernode: Supernode): Promise<void> {
-  /** 2 台で同じアプリを開き、同じルームに入る。"" はチャット。 */
+  /** 2 台で同じアプリを開き、同じルームに入る。 */
   const enter = async (sample: string, summary = "自分とほか 1 人") => {
     const query = `/${sample}?supernode=${encodeURIComponent(supernode.url)}&name=`;
     await pc.run(`t.open(${JSON.stringify(`${query}PC`)})`);
@@ -157,7 +157,7 @@ async function test(supernode: Supernode): Promise<void> {
     await r.run(`[...t.frame.contentDocument.querySelectorAll("#log p")].map((p) => p.innerText).filter((s) => s.startsWith("${word}")).join(" ")`);
 
   await step("チャット：文字と画像が互いに届く", async () => {
-    await enter("");
+    await enter("chat");
     await pc.run("t.say('PC から')");
     await iphone.until("文字が届く", "t.text('#log').includes('PC から')");
     await iphone.run("t.say('iPhone から')");
@@ -223,7 +223,7 @@ async function test(supernode: Supernode): Promise<void> {
   };
 
   await step("12 人のルーム：文字とファイルが、繋がっていない人との間でも届く", async () => {
-    await gather("");
+    await gather("chat");
     let links = CROWD;
     // 切り替わった後に、余分な接続を切るまで待つ。
     for (let i = 0; i < 60 && links > 6; i++) {
@@ -331,7 +331,7 @@ async function test(supernode: Supernode): Promise<void> {
     await pc.until("数字の欄が出る", "!!t.find('form')");
     await pc.run(`(t.find("form input").value = ${JSON.stringify(await iphone.run("t.text('#code')"))}, t.find("form").requestSubmit())`);
     for (const r of both) await r.until("登録が終わる", "t.text('#about').startsWith('登録が完了しました')");
-    await enter("", "まだ自分だけ（2 台）");
+    await enter("chat", "まだ自分だけ（2 台）");
     await iphone.run("t.say('iPhone の自分から')");
     await pc.until("自分の発言として届く", "[...t.frame.contentDocument.querySelectorAll('#log .mine')].some((li) => li.innerText.includes('iPhone の自分から'))");
   });

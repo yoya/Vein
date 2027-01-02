@@ -1,10 +1,24 @@
 // ルームにいる人の一覧。同じ人の端末は、1 人にまとめる。設計は docs/DESIGN.md の 2.5。
 
+import { createPersonKey } from "../../src/client/index.ts";
 import type { Member, Room } from "../../src/client/index.ts";
-import { button, explain, iconOf } from "./ui.ts";
+import { button, explain, iconOf, outer } from "./ui.ts";
 
 /** 同じブラウザのほかのタブが、直接教えてくれた nodeId。登録していなくても、確かに自分だと分かる。 */
 const myTabs = new Set<string>();
+
+/** 重ねて開いたアプリで共有するもの。一番外側のページに置き、保存しない。 */
+interface Shared {
+  /** 端末を登録していない人の、本人の鍵。これがないと、開いたアプリの数だけ、別の人に見える。 */
+  person: string;
+  /** 重ねて開いたアプリの nodeId。 */
+  nodes: Set<string>;
+}
+const shared = (): Shared => ((outer() as unknown as { veinShared?: Shared }).veinShared ??= { person: createPersonKey(), nodes: new Set() });
+/** 今のページを開いている間だけ使う、本人の鍵。 */
+export const visitPerson = (): string => shared().person;
+/** 自分が、上の欄のタブで開いたアプリか。 */
+export const isMyView = (nodeId: string): boolean => shared().nodes.has(nodeId);
 
 /** 自分のほかの端末か、同じブラウザのほかのタブか。 */
 export function isMine(room: Room, { nodeId, person }: { nodeId?: string; person?: string }): boolean {
@@ -28,8 +42,11 @@ export function groupPeople(room: Room): { mine: Member[]; others: Member[][] } 
   return { mine, others: [...people.values()] };
 }
 
-/** 2 台以上のときだけ、台数を出す。 */
-function count(devices: number): string {
+/** 2 台以上のときだけ、台数を出す。1 台でいくつかのアプリを開けるので、同じアプリの数のうち、一番多いものを台数とみなす。 */
+function count(members: Member[], more = 0): string {
+  const apps = new Map<string, number>();
+  for (const { app } of members) apps.set(app, (apps.get(app) ?? 0) + 1);
+  const devices = Math.max(0, ...apps.values()) + more;
   return devices > 1 ? `（${devices} 台）` : "";
 }
 
@@ -47,7 +64,7 @@ export function peopleList(room: Room, report: (problem: string) => void): HTMLE
     const name = person[0]!.name || "名前不明";
     const isBlocked = ids.every((id) => blocked.has(id));
     const who = document.createElement("span");
-    who.append(iconOf(person.find((m) => m.icon) ?? {}), `${name}${count(person.length)}`);
+    who.append(iconOf(person.find((m) => m.icon) ?? {}), `${name}${count(person)}`);
     item.append(who, " ", button(isBlocked ? "ブロックを解除" : "ブロック", () => {
       for (const id of ids) {
         if (isBlocked) room.unblock(id);
@@ -83,10 +100,11 @@ export function peopleList(room: Room, report: (problem: string) => void): HTMLE
   };
   const show = () => {
     const { mine, others } = groupPeople(room);
-    const devices = mine.length ? count(mine.length + 1) : "";
+    const devices = count(mine.filter((m) => !isMyView(m.nodeId)), 1);
     people.firstElementChild!.textContent = others.length ? `自分${devices}とほか ${others.length} 人` : `まだ自分だけ${devices}`;
     people.lastElementChild!.replaceChildren(...others.map(row));
   };
+  shared().nodes.add(room.nodeId);
   const tabs = new BroadcastChannel("vein-tabs");
   tabs.onmessage = ({ data }) => {
     if (myTabs.has(data)) return;

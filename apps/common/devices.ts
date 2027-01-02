@@ -72,7 +72,7 @@ export function deviceName(agent = navigator.userAgent, touchPoints = navigator.
 
 /** ルームに入ったら呼ぶ。自分のほかの端末に、名簿と新しい鍵を送る。joined は、入るときに使った鍵。reload で入り直す。 */
 export async function startDevices(room: Room, joined: string | undefined, reload: () => void): Promise<void> {
-  if (room.person === undefined) return;
+  if (joined === undefined || room.person === undefined) return;
   const recordsOf = ({ registry: { entries, removals, key } }: Saved) => JSON.stringify([entries, removals, key]);
   let told = "";
 

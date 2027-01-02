@@ -196,7 +196,7 @@ async function openFrame(url) {
   const text = (selector) => find(selector)?.innerText ?? "";
   return { frame, find, text, page: frame.contentWindow };
 }
-async function openChat(name, hash = "", page = `/?supernode=${encodeURIComponent(config.main)}&`) {
+async function openChat(name, hash = "", page = `/chat?supernode=${encodeURIComponent(config.main)}&`) {
   const chat = await openFrame(`${page}name=${name}${hash}`);
   // 試験では、ファイルを本当には保存しない。
   chat.saved = [];
@@ -1051,6 +1051,52 @@ const tests = {
     for (const x of [a, b, c]) x.frame.remove();
   },
 
+  async "アプリのタブ：同じルームの別のアプリに切り替えても、前のアプリは動き続け、音は重ならない"() {
+    const a = await openChat("Ann");
+    await enter(a);
+    const { hash } = a.page.location;
+    const b = await openChat("Ben", hash);
+    await enter(b);
+    await until("2 人になる", () => a.text("summary") === "自分とほか 1 人");
+    const views = () => [...a.page.document.querySelectorAll("iframe")];
+    const shown = () => a.find("iframe.shown");
+    const tabs = (doc) => [...doc.querySelectorAll("nav a")];
+    // openChat は、リンクの click() を止めている。
+    const press = (doc, label) => tabs(doc).find((x) => x.textContent === label).dispatchEvent(new a.page.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const say = (doc, text) => {
+      doc.querySelector("[name=text]").value = text;
+      doc.querySelector("#compose").requestSubmit();
+    };
+    const current = (doc) => doc.querySelector("nav [aria-current]")?.textContent;
+    const quiet = (element) => element.dataset.quiet.split(" ").filter(Boolean).join();
+    const own = a.page.document;
+    check(tabs(own).map((x) => x.textContent).join() === "3DChat,Chat,Voice,Canvas" && current(own) === "Chat", "タブの並びか、今のタブが違う");
+    a.page.kept = true;
+    press(own, "Canvas");
+    await until("Canvas が重なる", () => shown()?.contentDocument?.querySelector("canvas") && current(shown().contentDocument) === "Canvas" && shown().contentDocument.querySelector("#me"));
+    check(!shown().contentDocument.querySelector("dialog"), "名前などを、また聞いた");
+    check(a.page.kept && a.page.location.pathname === "/board" && a.page.location.hash === hash, "読み込み直されたか、URL が違う");
+    check(quiet(own.documentElement) === "bgm" && quiet(shown()) === "", "BGM を鳴らすアプリが違う");
+    say(b.page.document, "まだいる？");
+    await until("隠れたチャットにも届く", () => own.querySelector("#log").textContent.includes("まだいる？"));
+    press(shown().contentDocument, "3DChat");
+    await until("3D が重なる", () => shown()?.contentDocument?.querySelector("#scene") && shown().contentDocument.querySelector("#me"));
+    press(shown().contentDocument, "Voice");
+    await until("Voice が重なる", () => shown()?.contentDocument?.querySelector("#talk") && shown().contentDocument.querySelector("#me"));
+    check(views().length === 3 && views().map(quiet).join("/") === "bgm,voice/bgm,voice/", `声を鳴らすアプリが違う: ${views().map(quiet).join("/")}`);
+    await until("相手には 1 人に見え、自分にも数えない", () => b.text("summary") === "自分とほか 1 人" && own.querySelector("header summary").textContent === "自分とほか 1 人");
+    check(!own.querySelector("#log").textContent.includes("別の端末"), "自分の別の画面を、知らせた");
+    const listed = () => [...shown().contentDocument.querySelectorAll("#people li")].filter((x) => x.style.display !== "none").map((x) => x.querySelector("b").textContent).join();
+    await until("Voice の一覧には、相手が 1 回だけ出る", () => listed() === "Ben" && shown().contentDocument.querySelectorAll("#people li").length === 4);
+    press(shown().contentDocument, "Canvas");
+    check(views().length === 3 && shown() === views()[0] && views().map(quiet).join("/") === "voice/bgm,voice/bgm", "開いてあるアプリに戻らないか、声が替わった");
+    press(shown().contentDocument, "Chat");
+    check(!shown() && a.page.location.pathname === "/chat" && quiet(own.documentElement) === "voice", "最初のアプリに戻らない");
+    own.querySelector("#rooms [aria-current] ~ button").click();
+    await until("退出すると、全部のアプリが抜ける", () => b.text("summary") === "まだ自分だけ");
+    for (const x of [a, b]) x.frame.remove();
+  },
+
   async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {
     const supernode = `supernode=${encodeURIComponent(config.main)}`;
     const create = async (page, land, label = "非公開ルームを作る") => {
@@ -1076,7 +1122,7 @@ const tests = {
     const sees = (app, name) => app.find("#map")?.ariaLabel === `${name}の地図`;
 
     // チャットから作ったルームでも、3D で開いた人に伝わる。
-    const chat = await create("/", "moon");
+    const chat = await create("/chat", "moon");
     check(chat.find("#log").children.length === 0, "地形の知らせが、会話に出た");
     const { hash } = chat.page.location;
     const world = await openFrame(`/world?${supernode}&name=Bob${hash}`);
@@ -1197,14 +1243,14 @@ const tests = {
     await until("新しい名前で届く", () => /Robert[^]*改名した/.test(a.text("#log")));
     // 新しいタブで開いたときのように、タブごとの記憶だけをなくす。知っている接続先なら、聞かれずに入る。
     sessionStorage.clear();
-    const again = await openFrame(`/?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
+    const again = await openFrame(`/chat?supernode=${encodeURIComponent(config.main)}${new URL(copied).hash}`);
     await until("聞かれずに入る", () => myName(again) === "Robert" && a.text("summary") === "自分とほか 2 人");
     await until("後から入っても、ルーム名が分かる", () => again.text("#room") === "<b>作戦会議</b>");
     again.frame.remove();
     // 初めての接続先では、名前を入れておくが、確かめるまで入らない。
     localStorage.removeItem(`name@${new URL(config.main).host}`);
     sessionStorage.clear();
-    const first = await openChat("", new URL(copied).hash, "/?");
+    const first = await openChat("", new URL(copied).hash, "/chat?");
     check(first.find("dialog input").value === "Robert", "前の名前が入っていない");
     await sleep(500);
     check(first.find("dialog"), "確かめる前に入った");
@@ -1690,9 +1736,9 @@ const tests = {
     const again = await openFrame(`/${query}`);
     await until("次からは聞かない", () => again.find("#rooms.lobby") && !again.find("dialog"));
     again.frame.remove();
-    for (const path of ["/chat", "/samples/chat/"]) {
+    for (const [path, now] of [["/world", "/"], ["/samples/chat/", "/chat"]]) {
       const old = await openFrame(`${path}${query}${first.page.location.hash}`);
-      await until(`${path} の招待でも、同じルームに入る`, () => old.page.location.pathname === "/" && old.text("summary") === "自分とほか 1 人");
+      await until(`${path} の招待でも、同じルームに入る`, () => old.page.location.pathname === now && old.text("summary") === "自分とほか 1 人");
       old.frame.remove();
       await until("出る", () => first.text("summary") === "まだ自分だけ");
     }
@@ -1779,7 +1825,7 @@ const tests = {
     const known = await openChat("Alice");
     await enter(known);
     // 次からは、名前を聞かない。作るときに、ルーム名だけを聞く。
-    const lobby = `/?supernode=${encodeURIComponent(config.main)}`;
+    const lobby = `/chat?supernode=${encodeURIComponent(config.main)}`;
     const a = await openFrame(lobby);
     const answer = (value) => {
       a.find("dialog input").value = value;
@@ -1813,7 +1859,7 @@ const tests = {
     list.frame.remove();
     // 全員が抜けたルームに、招待で最初に入る。
     sessionStorage.removeItem(`room@${hash}`);
-    const back = await openFrame(`/${hash}`);
+    const back = await openFrame(`/chat${hash}`);
     await until("名前は聞かず、ルーム名を聞く", () => myName(back) === "Alice" && back.text("dialog label").startsWith("ルーム名"));
     back.find("dialog input").value = "二回目";
     back.find("dialog form").requestSubmit();
@@ -1824,9 +1870,9 @@ const tests = {
   async "アプリのチャット：ファイルは送った人が持ち、求めた人にだけ直接渡す。実行ファイルは送れず、届いても受け取れない"() {
     const { rooms: [sender], invite } = await openRooms(["送る人"]);
     const hash = invite.slice(invite.indexOf("#"));
-    const a = await openChat("Ann", hash, "/?");
+    const a = await openChat("Ann", hash, "/chat?");
     await enter(a);
-    const b = await openChat("Ben", hash, "/?");
+    const b = await openChat("Ben", hash, "/chat?");
     await enter(b);
     await until("互いに見える", () => sender.members.length === 2 && b.text("summary") === "自分とほか 2 人");
     const button = (chat, word) => [...chat.frame.contentDocument.querySelectorAll("#log button")].find((x) => x.innerText.includes(word));
@@ -1878,7 +1924,7 @@ const tests = {
     await until("相手のサムネールも消える", () => !b.find("#log img") && b.text("#log").includes("送信者がファイルを削除しました"));
     check(!a.find("#log img") && a.text("#log").includes("ファイルを削除しました"), "自分の画面に残った");
     check(b.text("#log").includes("メモ.TXT"), "ほかのファイルまで消えた");
-    const late = await openChat("Late", hash, "/?");
+    const late = await openChat("Late", hash, "/chat?");
     if (late.find("dialog")) await enter(late);
     await until("後から入る", () => late.text("#log").includes("メモ.TXT"));
     await sleep(1000);
@@ -1896,10 +1942,10 @@ const tests = {
 
   async "公開用：TLS で起動したスーパーノードと、書き出したアプリで、文字が届く"() {
     if (!config.publicUrl) return "省略（試験用の証明書を使えない）";
-    const a = await openChat("Alice", "", "/built/?");
+    const a = await openChat("Alice", "", "/built/chat?");
     check(a.text("dialog p").includes(new URL(config.publicUrl).host), "接続先が違う");
     await enter(a);
-    const b = await openChat("Bob", a.page.location.hash, "/built/?");
+    const b = await openChat("Bob", a.page.location.hash, "/built/chat?");
     await enter(b);
     await until("互いに見える", () => [a, b].every((c) => c.text("summary") === "自分とほか 1 人"));
     const voice = await openFrame("/built/voice?name=Carol" + a.page.location.hash);
@@ -1909,7 +1955,7 @@ const tests = {
     voice.find("#talk").click();
     await until("マイクを使える", () => voice.text("#talk") === "話すのをやめる");
     voice.frame.remove();
-    const world = await openFrame("/built/world?name=Dan" + a.page.location.hash);
+    const world = await openFrame("/built/?name=Dan" + a.page.location.hash);
     await until("3D も開ける", () => world.find("dialog[open]"));
     await enter(world);
     await until("3D を描ける", () => world.find("#scene").width !== 300 && world.text("#near") !== "");

@@ -1,7 +1,7 @@
 // ルームの一覧。参加中のルーム、以前入ったルーム、参加していない公開ルームを並べ、選んだものを見せる。
 // 招待なしで開いたときは、先にこの一覧だけを画面全体に出す。
 // 広い画面では左の欄に出し続け、狭い画面では上のボタンから開くメニューにする。
-// 2 つ目からのルームは、同じページを <iframe> で重ねて開く。だから各アプリは、1 つのルームだけを考えればよい。
+// 2 つ目からのルームと、上の欄のタブで選んだ別のアプリは、ページを <iframe> で重ねて開く。だから各アプリは、1 つのルームだけを考えればよい。
 
 import { describeInvite, listRooms } from "../../src/client/index.ts";
 import type { JoinOptions, Member, Room, RoomList } from "../../src/client/index.ts";
@@ -9,7 +9,8 @@ import { landField } from "./land.ts";
 import { forgetPast, keepPast, readPast } from "./past.ts";
 import { groupPeople, isMine } from "./people.ts";
 import { isBoxSong } from "./player.ts";
-import { FRAME, button } from "./ui.ts";
+import { pageName } from "./header.ts";
+import { FRAME, SOUNDS, VIEW, button, shell } from "./ui.ts";
 
 const REFRESH = 20_000;
 /** 参加者に、自分の知っている公開ルームを知らせる種類。まだ試しなので、Vein の標準の種類にはしていない。 */
@@ -42,9 +43,16 @@ interface Joined {
   name: string;
   /** 見ていない間に届いた、文字とファイルの数。 */
   unread: number;
-  /** 最初のルームは、このページ自身に出ている。 */
-  frame: HTMLIFrameElement | undefined;
+  /** 開いているアプリ。名前は pageName() のもの。最初のルームの最初のアプリは、このページ自身なので、枠がない。 */
+  views: Map<string, HTMLIFrameElement | undefined>;
+  /** views のうち、見えるもの。 */
+  page: string;
+  /** 2 つ目からのアプリで入ったルーム。 */
+  more: Room[];
 }
+
+/** 声を鳴らすアプリ。 */
+const VOICES = ["", "voice"];
 
 /** ルームに入ったら呼ぶ。重ねて開いたページなら、外側の欄に載せてもらう。 */
 export function showRoom(room: Room, invite: string): void {
@@ -60,6 +68,7 @@ export function chooseRoom(supernode: string): Promise<string> {
 function showRooms(supernode: string, first?: { room: Room; invite: string }, choose?: (hash: string) => void): void {
   const joined: Joined[] = [];
   let current: Joined | undefined;
+  const ownPage = pageName();
   let restored = false;
   let loaded = false;
   /** 新しいルームを作る先。 */
@@ -104,29 +113,45 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     joined.push(entry);
     select(entry);
   };
-  const open = (hash: string, name: string) => {
-    if (choose) return choose(hash);
+  const openFrame = (page: string, hash: string, name: string) => {
     const frame = document.createElement("iframe");
     frame.name = FRAME;
     frame.title = name;
-    frame.src = `${location.pathname}${location.search}${hash}`;
+    frame.src = `./${page}${location.search}${hash}`;
     document.body.append(frame);
-    add({ invite: hash, name, unread: 0, frame });
+    return frame;
   };
-  function select(entry: Joined): void {
+  const open = (hash: string, name: string, page = current?.page ?? ownPage) => {
+    if (choose) return choose(hash);
+    add({ invite: hash, name, unread: 0, views: new Map([[page, openFrame(page, hash, name)]]), page, more: [] });
+  };
+  function select(entry: Joined, page = entry.page): void {
     current = entry;
-    for (const { frame } of joined) frame?.classList.toggle("shown", frame === entry.frame);
+    if (!entry.views.has(page)) entry.views.set(page, openFrame(page, entry.invite, entry.name));
+    entry.page = page;
+    const shown = entry.views.get(page);
+    for (const { views } of joined) for (const frame of views.values()) frame?.classList.toggle("shown", frame === shown);
+    // 同じルームの BGM は、見えるアプリだけが鳴らす。声は、3D か音声共有のうち、最後に見たほうが鳴らす。
+    for (const [other, frame] of entry.views) {
+      const { dataset } = shell(frame);
+      const voice = VOICES.includes(page) ? other !== page : dataset.quiet?.includes("voice");
+      dataset.quiet = `${other === page ? "" : "bgm"} ${voice ? "voice" : ""}`;
+    }
+    dispatchEvent(new Event(SOUNDS));
+    // 読み込み直しても、見ていたアプリが開くように。
+    if (entry.views.has(ownPage) && !entry.views.get(ownPage)) history.replaceState(null, "", `./${page}${location.search}${entry.invite}`);
     openMenu(false);
     search.value = "";
     show();
   }
   const close = (entry: Joined) => {
-    entry.room?.leave();
-    entry.frame?.remove();
+    for (const room of [entry.room, ...entry.more]) room?.leave();
+    const isOwn = [...entry.views.values()].includes(undefined);
+    for (const frame of entry.views.values()) frame?.remove();
     joined.splice(joined.indexOf(entry), 1);
     const next = joined[0];
     // 読み込み直したときに、離れたルームへ戻らないように。
-    if (!entry.frame || !next) history.replaceState(null, "", `${location.pathname}${location.search}${next?.invite ?? ""}`);
+    if (isOwn || !next) history.replaceState(null, "", `${location.pathname}${location.search}${next?.invite ?? ""}`);
     if (!next) location.reload();
     else if (entry === current) select(next);
     else show();
@@ -161,10 +186,19 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
     rename();
     void refresh();
   };
+  const find = (frame?: HTMLIFrameElement) => joined.find(({ views }) => [...views.values()].includes(frame));
+  addEventListener(VIEW, (event) => {
+    const { page, frame } = (event as CustomEvent).detail;
+    const entry = find(frame);
+    if (!entry) return;
+    select(entry, page);
+    (entry.views.get(page)?.contentWindow ?? window).focus(); // 3D では、すぐにキーで歩けるように。
+  });
   addEventListener(FRAME, (event) => {
     const { room, invite, frame } = (event as CustomEvent).detail;
-    const entry = joined.find((e) => e.frame === frame);
+    const entry = find(frame);
     if (!entry) return room.leave();
+    if (entry.room) return void entry.more.push(room);
     const same = joined.find((e) => e !== entry && e.invite === invite);
     if (!same) return enter(entry, room, invite);
     room.leave(); // 同じ名前で作ろうとした。もう入っているほうを見せる。
@@ -198,7 +232,7 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
 
   function show(): void {
     // 読み込み直しても、同じルームに戻れるように。
-    const rest = joined.slice(1).filter((e) => e.room).map(({ invite, name }) => ({ invite, name }));
+    const rest = joined.slice(1).filter((e) => e.room).map(({ invite, name, page }) => ({ invite, name, page }));
     if (restored && joined[0]) sessionStorage.setItem(`joined@${joined[0].invite}`, JSON.stringify(rest));
     if (current && isReading(current)) current.unread = 0;
     toggle.textContent = "ルーム一覧 ▾";
@@ -250,10 +284,10 @@ function showRooms(supernode: string, first?: { room: Room; invite: string }, ch
   }
 
   if (first) {
-    const entry: Joined = { invite: first.invite, name: "", unread: 0, frame: undefined };
+    const entry: Joined = { invite: first.invite, name: "", unread: 0, views: new Map([[ownPage, undefined]]), page: ownPage, more: [] };
     add(entry);
     enter(entry, first.room, first.invite);
-    for (const { invite, name } of JSON.parse(sessionStorage.getItem(`joined@${first.invite}`) ?? "[]")) open(invite, name);
+    for (const { invite, name, page } of JSON.parse(sessionStorage.getItem(`joined@${first.invite}`) ?? "[]")) open(invite, name, page);
     restored = true;
     select(entry);
   } else {

@@ -4,10 +4,11 @@
 import { VeinError, createRoom, describeInvite, joinRoom } from "../../src/client/index.ts";
 import type { JoinOptions, Room } from "../../src/client/index.ts";
 import { deviceTypes, myPerson, startDevices } from "./devices.ts";
-import { ROOM_NAME, showHeader } from "./header.ts";
+import { ROOM_NAME, appTabs, showHeader } from "./header.ts";
 import { landField, landTypes, startLand } from "./land.ts";
 import { musicTypes } from "./music.ts";
 import { isPast, keepLand, pastLand } from "./past.ts";
+import { visitPerson } from "./people.ts";
 import { saveName, savedIcon, savedName } from "./profile.ts";
 import { chooseRoom, roomTypes, showRoom } from "./rooms.ts";
 import { FRAME, askNewName, button, explain, outer } from "./ui.ts";
@@ -53,6 +54,8 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
   // 1 人だけのときに読み込み直しても、付けたルーム名を残す。
   let roomName = privateName ?? sessionStorage.getItem(`room@${location.hash}`) ?? undefined;
 
+  // 入るのに時間がかかっても、元のアプリに戻れるように。
+  if (window.name === FRAME && location.hash.startsWith("#vein=")) document.querySelector("header")!.replaceChildren(appTabs());
   const { ask, close } = openQuestions();
   const back = button("ルーム一覧に戻る", () => {
     history.replaceState(null, "", location.pathname + location.search);
@@ -74,7 +77,7 @@ export async function enterRoom(app: string, types: JoinOptions["types"] = {}): 
     try {
       // 端末を登録してあれば、ほかの端末と同じ人だと示す。
       const person = myPerson();
-      const options = { profile: { name, app, icon: savedIcon() }, person, types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes, ...musicTypes } };
+      const options = { profile: { name, app, icon: savedIcon() }, person: person ?? visitPerson(), types: { ...types, ...roomTypes, ...landTypes, ...deviceTypes, ...musicTypes } };
       let room: Room;
       let invite = location.hash;
       if (wanted.has("public")) {
