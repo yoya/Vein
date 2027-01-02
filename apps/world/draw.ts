@@ -22,6 +22,8 @@ const PAPER: Vec = [1, 0.965, 0.87];
 const DOT = 4.5;
 /** 暗いときに、周りを照らす灯りの数。近い順に選ぶ。shaders.ts の LAMPS と同じ。 */
 const LAMPS = 8;
+/** 半透明なものの濃さ。 */
+const GLASS = 0.5;
 /** 人の持つ灯りが届く距離。暗い所でも、人と足元が見えるようにする。 */
 const CARRIED = 5;
 
@@ -80,6 +82,7 @@ export class Painter {
   #target!: WebGLFramebuffer;
   #still: Buffers[] = [];
   #moving: Buffers[] = [];
+  #glass: Buffers[] = [];
   #fixed = new Parts();
   /** 動かない灯り。場所と、届く距離。 */
   #lamps: number[][] = [];
@@ -110,11 +113,12 @@ export class Painter {
     this.#send(this.#still, parts, this.#gl.STATIC_DRAW);
   }
 
-  /** people は、人の立っている所。暗いときに、その周りを照らす。 */
-  draw({ eye, target }: Camera, parts: Parts, day: Daylight, people: Vec[]): void {
+  /** glass は、半透明に描くもの。people は、人の立っている所。暗いときに、その周りを照らす。 */
+  draw({ eye, target }: Camera, parts: Parts, glass: Parts, day: Daylight, people: Vec[]): void {
     const gl = this.#gl;
     if (gl.isContextLost()) return;
     this.#send(this.#moving, parts, gl.DYNAMIC_DRAW);
+    this.#send(this.#glass, glass, gl.DYNAMIC_DRAW);
     const sun = sunView(target);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.#target);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
@@ -148,6 +152,24 @@ export class Painter {
     this.#drawOutline(eye, sky);
     this.#drawSigns(eye, parts.signs);
     this.#drawBloom(eye, basis, day.dark);
+    this.#drawGlass();
+  }
+
+  /** 影も輪郭線も付けない。先に奥行きだけを描き、形どうしの重なりが濃くならないようにする。 */
+  #drawGlass(): void {
+    const gl = this.#gl;
+    if (this.#glass.every(({ count }) => count === 0)) return;
+    this.#main.use();
+    gl.colorMask(false, false, false, false);
+    this.#drawEach(this.#glass);
+    gl.colorMask(true, true, true, true);
+    gl.enable(gl.BLEND);
+    gl.blendColor(0, 0, 0, GLASS);
+    gl.blendFuncSeparate(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA, gl.ZERO, gl.ONE);
+    gl.depthFunc(gl.LEQUAL);
+    this.#drawEach(this.#glass);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.BLEND);
   }
 
   /** 近い順の灯り。足りない分は、どこにも届かない灯りにする。 */
@@ -282,6 +304,7 @@ export class Painter {
     }));
     this.#still = this.#openBuffers(meshes);
     this.#moving = this.#openBuffers(meshes);
+    this.#glass = this.#openBuffers(meshes);
   }
 
   /** 太陽から見た奥行きを写す先。 */
@@ -338,11 +361,16 @@ export class Painter {
     const gl = this.#gl;
     for (const buffers of [this.#still, this.#moving]) {
       if (sketch) gl.uniform1f(sketch, buffers === this.#still ? 1 : 0);
-      for (const { shape, array, count } of buffers) {
-        if (count === 0) continue;
-        gl.bindVertexArray(array);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.#lengths.get(shape)!, count);
-      }
+      this.#drawEach(buffers);
+    }
+  }
+
+  #drawEach(buffers: Buffers[]): void {
+    const gl = this.#gl;
+    for (const { shape, array, count } of buffers) {
+      if (count === 0) continue;
+      gl.bindVertexArray(array);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.#lengths.get(shape)!, count);
     }
   }
 }

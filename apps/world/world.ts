@@ -350,6 +350,7 @@ function walk(seconds: number): void {
 // ---- 描く ----
 
 const parts = new Parts();
+const glass = new Parts();
 function draw(time: number, everyone: Person[]): void {
   const { x, y, z } = mine.pose;
   const target: Vec = [x, y + 1.3, z];
@@ -361,15 +362,16 @@ function draw(time: number, everyone: Person[]): void {
   let far = 1;
   while (far < look.far && !land.isInside(...at(far + 0.3))) far += 0.3;
   parts.clear();
+  glass.clear();
   const eye = at(Math.min(far, look.far));
   for (const { avatar } of everyone) {
     avatar.draw(parts, time / 1000, Math.hypot(avatar.pose.x - eye[0], avatar.pose.z - eye[2]) < FINE);
   }
-  boxes.draw(parts, time / 1000, eye);
+  boxes.draw(parts, glass, time / 1000, eye);
   const people = everyone.map(({ avatar: { pose } }): Vec => [pose.x, pose.y, pose.z]);
   const now = new Date();
   land.moving?.(parts, { now, time: room.now() / 1000, people, eye });
-  painter!.draw({ eye, target }, parts, daylight(hourOf(now), land.sky, land.airless), people);
+  painter!.draw({ eye, target }, parts, glass, daylight(hourOf(now), land.sky, land.airless), people);
 
   for (const person of everyone) {
     const { pose } = person.avatar;

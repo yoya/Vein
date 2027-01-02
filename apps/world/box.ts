@@ -9,7 +9,7 @@ import { isPlaylist, mergePlaylists, nowPlaying } from "../common/playlist.ts";
 import type { Now, Playlist } from "../common/playlist.ts";
 import { multiply, place } from "./matrix.ts";
 import type { Parts, Shape } from "./draw.ts";
-import type { Vec } from "./matrix.ts";
+import type { Matrix, Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
 import { SIGN_SIZE } from "./sign.ts";
 import { BISCUIT, BLACK, CERULEAN, LEAF, LEMON, MILK, OCHRE, ORANGE, PINK, SAP, UMBER, VERMILION, WISTERIA, mix } from "./palette.ts";
@@ -136,13 +136,15 @@ export class Boxes {
     return { x, z };
   }
 
-  /** eye は、見ている人の目の場所。曲名の看板を、そちらへ向ける。 */
-  draw(parts: Parts, seconds: number, eye: Vec): void {
+  /** glass には、半透明のものを入れる。eye は、見ている人の目の場所。曲名の看板を、そちらへ向ける。 */
+  draw(parts: Parts, glass: Parts, seconds: number, eye: Vec): void {
     for (const box of this.placed) {
       const now = nowPlaying(box.list, this.#room.now());
       drawBox(parts, box, now?.paused === false ? seconds : undefined);
       if (now) drawSign(parts, box, signText(now, box === this.#heard ? this.player.trouble : ""), eye);
-      if (now?.paused === false) drawNotes(parts, box, seconds, eye);
+      if (now?.paused !== false) continue;
+      drawNotes(parts, box, seconds, eye);
+      drawRing(glass, box, seconds, eye);
     }
   }
 
@@ -184,6 +186,8 @@ const GOLD = mix(LEMON, OCHRE, 0.4);
 const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
 /** 音符の色。回るものと湧くものが、交互に並ぶ。 */
 const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, WISTERIA];
+/** 聞こえる範囲の端を回る、音符の数。 */
+const RING = 12;
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -224,6 +228,27 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
   for (const at of [-0.27, -0.09, 0.09, 0.27]) put("box", [at, 0.3, 0.31], [0.09, 0.32, 0.04], GOLD, 0.2);
 }
 
+/** 1 個の音符。pair なら、2 つ繋がった形。 */
+function drawNote(parts: Parts, note: Matrix, color: Vec, pair: boolean): void {
+  const put = (shape: Shape, at: Vec, scale: Vec) => parts.add(shape, multiply(note, place(at, scale)), color, 0.8);
+  for (const at of pair ? [-0.17, 0.17] : [0]) {
+    put("ball", [at, 0, 0], [0.28, 0.21, 0.16]);
+    put("box", [at + 0.11, 0.25, 0], [0.06, 0.5, 0.06]);
+  }
+  if (pair) put("box", [0.11, 0.48, 0], [0.4, 0.11, 0.06]);
+  else put("box", [0.2, 0.43, 0], [0.2, 0.11, 0.06]);
+}
+
+/** 100% の大きさで聞こえる範囲の端を、半透明の音符が回る。 */
+function drawRing(glass: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
+  for (let i = 0; i < RING; i++) {
+    const angle = (i / RING) * Math.PI * 2 + seconds * 0.8;
+    const at: Vec = [x + Math.sin(angle) * BOX_FULL, y + 0.55 + Math.sin(angle * 3 - seconds) * 0.2, z + Math.cos(angle) * BOX_FULL];
+    const note = place(at, [0.9, 0.9, 0.9], Math.atan2(eye[0] - x, eye[2] - z), 0, Math.sin(seconds * 2 + i) * 0.2);
+    drawNote(glass, note, NOTES[i % NOTES.length]!, i % 2 === 1);
+  }
+}
+
 /** 音符。半分は、光の尾を引いて箱の周りをらせんに回り、半分は、看板の上から湧いて広がる。見ている人のほうを向く。 */
 function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
   const facing = Math.atan2(eye[0] - x, eye[2] - z);
@@ -240,14 +265,7 @@ function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): v
     const up = (seconds * (spins ? 0.16 : 0.24) + turn) % 1;
     const size = Math.min(1, Math.sin(up * Math.PI) * 2.5) * (spins ? 0.95 : 1.15);
     const note = place(path(up), [size, size, size], facing, 0, Math.sin(seconds * 2 + i) * 0.2);
-    const put = (shape: Shape, at: Vec, scale: Vec) => parts.add(shape, multiply(note, place(at, scale)), color, 0.8);
-    const pair = i % 4 > 1; // 2 つ繋がった音符も混ぜる。
-    for (const at of pair ? [-0.17, 0.17] : [0]) {
-      put("ball", [at, 0, 0], [0.28, 0.21, 0.16]);
-      put("box", [at + 0.11, 0.25, 0], [0.06, 0.5, 0.06]);
-    }
-    if (pair) put("box", [0.11, 0.48, 0], [0.4, 0.11, 0.06]);
-    else put("box", [0.2, 0.43, 0], [0.2, 0.11, 0.06]);
+    drawNote(parts, note, color, i % 4 > 1);
     if (!spins) return;
     for (let n = 1; n <= 9; n++) {
       const [dot, back] = [0.2 * size * (1 - n / 10), up - 0.01 - n * 0.013];
