@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deviceName } from "../../apps/common/devices.ts";
+import { DEVICES, deviceName, loadDevices, myPerson, startDevices, updateDevices } from "../../apps/common/devices.ts";
+import type { Room } from "../../src/client/index.ts";
 import { OLD_KEY_LIFE, addDevice, adopt, createMe, createRegistry, idOf, isRegistry, merge, open, removeDevice, resolve, seal } from "../../apps/common/registry.ts";
 import type { Me, Registry } from "../../apps/common/registry.ts";
 
@@ -214,6 +215,60 @@ test("形の違う名簿は受け取らない", async () => {
     { ...registry, key: undefined }, { ...registry, key: { ...registry.key, key: "x" } }, { ...registry, old: [{}] }, { ...registry, seen: { a: "x" } },
   ];
   for (const data of bad) assert.ok(!isRegistry(data), JSON.stringify(data)?.slice(0, 200));
+});
+
+test("削除した端末の画面が閉じていて知らせが届かなくても、すぐに新しい鍵で入り直す", async (t) => {
+  const pc = await first("PC");
+  const phone = await register(pc, "電話");
+  const stored = new Map<string, string>();
+  const listeners: [event: string, listener: (event: { key: string }) => void][] = [];
+  const replace = (name: string, value: unknown) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => (old ? Object.defineProperty(globalThis, name, old) : Reflect.deleteProperty(globalThis, name)));
+  };
+  replace("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v), removeItem: (k: string) => stored.delete(k) });
+  replace("navigator", { locks: { request: (_: string, action: () => unknown) => action() } });
+  replace("addEventListener", (...listener: (typeof listeners)[number]) => listeners.push(listener));
+
+  /** 本人の鍵 joined で入ったルーム。電話はいるが、画面が閉じているので、何を送っても届かない。 */
+  const enter = async (joined: string) => {
+    let reloads = 0;
+    let sent = 0;
+    const room = {
+      person: joined,
+      personOf: async (key: string) => key,
+      members: [{ nodeId: "phone", person: keyOf(phone), types: [DEVICES] }],
+      on: () => {},
+      send: () => (sent++, new Promise(() => {})),
+    };
+    listeners.length = 0;
+    await startDevices(room as unknown as Room, joined, () => reloads++);
+    const fire = (wanted: string) => listeners.forEach(([event, listener]) => event === wanted && listener({ key: "device-registry" }));
+    return { change: () => fire("storage"), show: () => fire("visibilitychange"), reloads: () => reloads, sent: () => sent };
+  };
+  await updateDevices(async () => pc);
+  const before = myPerson()!;
+  const old = await enter(before);
+  assert.equal(old.reloads(), 0);
+
+  await updateDevices(async (saved) => ({ me: saved!.me, registry: await removeDevice(saved!.registry, pc.me, idOf(phone.me)) }));
+  old.change();
+  assert.equal(old.reloads(), 1, "知らせが届くのを待って、前の鍵のまま残った");
+  assert.notEqual(myPerson(), before);
+
+  // 入り直した後に、前の鍵のままの端末へ送る。
+  const next = await enter(myPerson()!);
+  await t.waitFor(() => assert.ok(next.sent() > 0));
+  assert.equal(next.reloads(), 0);
+
+  // 止まっている間に、ほかのタブで登録を解除した。知らせが届かなくても、前の鍵のまま残さない。
+  next.show();
+  assert.equal(next.reloads(), 0);
+  stored.clear();
+  next.show();
+  assert.equal(loadDevices(), undefined);
+  assert.equal(next.reloads(), 1);
 });
 
 test("端末の名前は、機種とブラウザから決める", () => {

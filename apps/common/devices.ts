@@ -72,7 +72,7 @@ export function deviceName(agent = navigator.userAgent, touchPoints = navigator.
 
 /** ルームに入ったら呼ぶ。自分のほかの端末に、名簿と新しい鍵を送る。joined は、入るときに使った鍵。reload で入り直す。 */
 export async function startDevices(room: Room, joined: string | undefined, reload: () => void): Promise<void> {
-  if (room.person === undefined || !loadDevices()) return;
+  if (room.person === undefined) return;
   const recordsOf = ({ registry: { entries, removals, key } }: Saved) => JSON.stringify([entries, removals, key]);
   let told = "";
 
@@ -91,20 +91,19 @@ export async function startDevices(room: Room, joined: string | undefined, reloa
     await Promise.all(mine.flatMap(({ nodeId }) => boxes.map((box) => room.send(DEVICES, box, { to: nodeId }).catch(() => {}))));
   };
 
-  /** 名簿が変わっていたら、ほかの端末に送る。鍵が変わったか、削除されたなら、入り直す。 */
-  const settle = async () => {
+  /** 鍵が変わったか、削除されたか、登録を解除したなら、入り直す。名簿だけが変わっていたら、ほかの端末に送る。 */
+  const settle = () => {
     const saved = loadDevices();
-    if (!saved) return;
-    const remover = removerOf(saved);
-    if (!remover && recordsOf(saved) !== told) {
-      told = recordsOf(saved);
-      await tell(saved, room.members);
-    }
+    const remover = saved && removerOf(saved);
     if (remover && !remover.isLater) {
       forgetDevices();
       localStorage.setItem("person-removed", "1");
     }
-    if (myPerson() !== joined) reload();
+    // 先に送って届くのを待つと、画面を閉じた端末がいる間、前の鍵のまま、削除した端末と同じ人に見えてしまう。入り直した後に送る。
+    if (myPerson() !== joined) return reload();
+    if (!saved || remover || recordsOf(saved) === told) return;
+    told = recordsOf(saved);
+    void tell(saved, room.members);
   };
 
   room.on("member-join", (member) => {
@@ -116,9 +115,11 @@ export async function startDevices(room: Room, joined: string | undefined, reloa
     const next = saved && (await open(data, saved.me));
     if (!next) return;
     await updateDevices(async (now) => now && { me: now.me, registry: await merge(now.registry, next, now.me) });
-    await settle();
+    settle();
   });
-  addEventListener("storage", ({ key }) => key === KEY && void settle());
+  addEventListener("storage", ({ key }) => (key === KEY || key === null) && settle());
+  // 止まっていたタブには、storage の知らせが届かないことがある。
+  for (const event of ["visibilitychange", "pageshow"]) addEventListener(event, settle);
   await updateDevices(async (now) => now && touch(now));
-  await settle();
+  settle();
 }

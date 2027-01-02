@@ -1418,11 +1418,11 @@ const tests = {
     a.stored["device-registry"] = JSON.stringify({ me: pc, registry: await removeDevice(a.read().registry, pc, idOf(phone)) });
     const { key } = a.read().registry;
     check(key.key !== registry.key.key, "鍵が新しくならない");
+    const reloaded = new Promise((resolve) => a.chat.frame.addEventListener("load", resolve, { once: true }));
     a.chat.page.dispatchEvent(new a.chat.page.StorageEvent("storage", { key: "device-registry", newValue: a.stored["device-registry"] }));
-    await until("失くした端末が、登録を消す", () => b.stored["device-registry"] === null && b.stored["person-removed"]);
-
+    await reloaded;
     // 枠を読み込み直すと、保存の差し替えも消えるので、開き直して確かめる。
-    for (const { chat } of [a, b]) chat.frame.remove();
+    a.chat.frame.remove();
     const reopen = async ({ stored }) => {
       const chat = await openChat("Ann", hash);
       Object.assign(usePerson(chat), stored);
@@ -1432,6 +1432,8 @@ const tests = {
       return { chat, stored: kept, read: () => JSON.parse(kept["device-registry"]) };
     };
     const a2 = await reopen(a);
+    await until("失くした端末が、登録を消す", () => b.stored["device-registry"] === null && b.stored["person-removed"]);
+    b.chat.frame.remove();
     const c2 = await reopen(c);
     await until("前の鍵のままの端末に、新しい鍵が伝わる", () => c2.read().registry.key.key === key.key);
     const lost = await reopen({ stored: { ...b.stored, "device-registry": JSON.stringify({ me: phone, registry }) } });
