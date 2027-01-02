@@ -18,8 +18,10 @@ const BOX = "org.example.world.box";
 export const MAX_BOXES = 4;
 /** 受け取る数。同時に置かれたときと、片付けたものの分だけ多い。 */
 const MAX_KEPT = 20;
-/** この距離までは、小さくせずに聞こえる。キャラ（頭の幅 1.15 m）の 3 人分。曲を選べる距離でもある。 */
-export const BOX_FULL = 3.5;
+/** この距離までは、小さくせずに聞こえる。 */
+export const BOX_FULL = 1.75;
+/** この距離まで近づくと、曲を選べる。キャラ（頭の幅 1.15 m）の 3 人分。 */
+const BOX_REACH = 3.5;
 /** その先は小さくなり、ここで聞こえなくなる。 */
 export const BOX_HEARING = 20;
 /** 人の中心が、箱の中心に近づける距離。 */
@@ -116,7 +118,7 @@ export class Boxes {
       const distance = Math.hypot(box.x - x, box.y - y, box.z - z);
       if (distance < far) [heard, far] = [box, distance];
     }
-    this.atHand = far < BOX_FULL ? heard : undefined;
+    this.atHand = far < BOX_REACH ? heard : undefined;
     this.player.follow(heard);
     this.audible = heard !== undefined && this.player.wanted && this.#isPlaying(heard);
     hushBgm(this.audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);

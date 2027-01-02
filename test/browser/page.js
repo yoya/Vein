@@ -897,10 +897,10 @@ const tests = {
       const far = Math.hypot(place.positionX.value, place.positionY.value, place.positionZ.value);
       return 1 - Math.max(0, far - place.refDistance) / (place.maxDistance - place.refDistance);
     };
-    check(a.place.distanceModel === "linear" && a.place.refDistance === 3.5 && a.place.maxDistance === 20, "小さくなり方が違う");
+    check(a.place.distanceModel === "linear" && a.place.refDistance === 1.75 && a.place.maxDistance === 20, "小さくなり方が違う");
     await until("曲名の看板が、拡張子なしで出る", () => [a, b].every((w) => w.signs.includes("♪ 箱の曲")));
     check(![...a.signs, ...b.signs].some((text) => text.includes(".wav")), "看板に拡張子が出た");
-    await until("置いた人のそばでは 100%", () => loudness(a) === 1);
+    await until("置いた人のそばでは、ほぼ 100%", () => loudness(a) > 0.97); // 2.05 m 先に置く。
     await until("BGM の曲はチャットに出る", () => chat.text("#log").includes("背景.wav"));
     check(!chat.text("#log").includes("箱の曲") && !a.text("#log").includes("箱の曲") && !b.text("#log").includes("箱の曲"), "箱の曲が、送られたファイルとして出た");
     const box = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
