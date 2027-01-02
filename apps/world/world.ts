@@ -272,7 +272,7 @@ room.on("message", ({ from, type, data, past }) => {
   if (!past) say(people.get(from.nodeId), data.text);
 });
 room.on("file", (file) => {
-  if (!isBoxSong(file)) write(`${file.from.name || "名前不明"} が ${file.name} を送りました（チャットで開けます）`, file.from);
+  if (!isBoxSong(file)) write(`${file.from.name || "名前不明"} が ${file.name} を送りました（Chat で開けます）`, file.from);
 });
 get<HTMLFormElement>("#say").onsubmit = async (event) => {
   event.preventDefault();
