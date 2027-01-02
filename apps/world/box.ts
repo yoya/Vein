@@ -12,7 +12,7 @@ import type { Parts, Shape } from "./draw.ts";
 import type { Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
 import { SIGN_SIZE } from "./sign.ts";
-import { BISCUIT, BLACK, LEAF, LEMON, MILK, OCHRE, PINK, UMBER, VERMILION, mix } from "./palette.ts";
+import { BISCUIT, BLACK, CERULEAN, LEAF, LEMON, MILK, OCHRE, ORANGE, PINK, SAP, UMBER, VERMILION, WISTERIA, mix } from "./palette.ts";
 
 const BOX = "org.example.world.box";
 /** 置ける数。 */
@@ -142,6 +142,7 @@ export class Boxes {
       const now = nowPlaying(box.list, this.#room.now());
       drawBox(parts, box, now?.paused === false ? seconds : undefined);
       if (now) drawSign(parts, box, signText(now), eye);
+      if (now?.paused === false) drawNotes(parts, box, seconds, eye);
     }
   }
 
@@ -181,6 +182,8 @@ const WOOD = mix(UMBER, VERMILION, 0.3);
 const CREAM = mix(MILK, BISCUIT, 0.4);
 const GOLD = mix(LEMON, OCHRE, 0.4);
 const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
+/** 噴き上がる音符の色。派手に見えるように、絵の具の色を主にする。 */
+const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, PINK, WISTERIA];
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -200,7 +203,7 @@ function drawSign(parts: Parts, { x, y, z }: Box, text: string, eye: Vec): void 
   parts.signs.push({ text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
 }
 
-/** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れ、音符が昇る。 */
+/** 昔のジュークボックスの形。seconds があれば鳴っていて、灯りが流れる。 */
 function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefined): void {
   const base = place([x, y, z], [1, 1, 1], yaw);
   const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0, pitch = 0) =>
@@ -219,13 +222,31 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
   // 曲を選ぶ台と、音の出る格子。
   put("box", [0, 0.56, 0.36], [0.84, 0.1, 0.16], CREAM, 0.2);
   for (const at of [-0.27, -0.09, 0.09, 0.27]) put("box", [at, 0.3, 0.31], [0.09, 0.32, 0.04], GOLD, 0.2);
-  if (seconds === undefined) return;
-  for (let i = 0; i < 3; i++) {
-    const up = (seconds * 0.35 + i / 3) % 1;
-    const size = Math.sin(up * Math.PI);
-    const [nx, ny] = [Math.sin(seconds * 1.5 + i * 2.1) * 0.35 + (i - 1) * 0.3, 3.1 + up * 0.9]; // 看板の上から昇る。
-    put("ball", [nx, ny, 0], [0.16 * size, 0.12 * size, 0.1 * size], BLACK);
-    put("box", [nx + 0.065 * size, ny + 0.16 * size, 0], [0.03 * size, 0.3 * size, 0.03 * size], BLACK);
-    put("box", [nx + 0.11 * size, ny + 0.28 * size, 0], [0.12 * size, 0.06 * size, 0.03 * size], BLACK);
+}
+
+/** 看板の上から、扇のように噴き上がる音符と、光る粒。見ている人のほうを向く。 */
+function drawNotes(parts: Parts, { x, y, z }: Box, seconds: number, eye: Vec): void {
+  const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
+  const beat = 1 + 0.16 * Math.abs(Math.sin(seconds * 5)); // 拍に合わせるように、弾む。
+  for (let i = 0; i < 12; i++) {
+    const up = (seconds * 0.24 + i / 12) % 1;
+    const size = Math.min(1, Math.sin(up * Math.PI) * 2) * (1 + up * 1.1) * beat;
+    const side = ((i * 5) % 12) / 11 - 0.5; // 続けて昇る音符を、離す。
+    const at: Vec = [side * (2 + up * 4.4) + Math.sin(seconds * 2 + i) * 0.15, 3.3 + up * 3, Math.sin(i * 2.4) * 0.3];
+    const note = multiply(base, place(at, [size, size, size], 0, 0, -side * 0.5 + Math.sin(seconds * 3 + i) * 0.3));
+    const put = (shape: Shape, at: Vec, scale: Vec) => parts.add(shape, multiply(note, place(at, scale)), NOTES[i % NOTES.length]!, 0.8);
+    const pair = i % 2 === 1; // 1 つおきに、2 つ繋がった音符。
+    for (const at of pair ? [-0.17, 0.17] : [0]) {
+      put("ball", [at, 0, 0], [0.28, 0.21, 0.16]);
+      put("box", [at + 0.11, 0.25, 0], [0.06, 0.5, 0.06]);
+    }
+    if (pair) put("box", [0.11, 0.48, 0], [0.4, 0.11, 0.06]);
+    else put("box", [0.2, 0.43, 0], [0.2, 0.11, 0.06]);
+  }
+  for (let i = 0; i < 14; i++) {
+    const up = (seconds * 0.4 + i / 14) % 1;
+    const size = 0.34 * Math.sin(up * Math.PI) * (0.6 + 0.4 * Math.sin(seconds * 11 + i * 2)); // 瞬く。
+    const side = Math.sin(i * 2.4) * (1 + up * 2.6);
+    parts.add("ball", multiply(base, place([side, 3.1 + up * 3.4, Math.cos(i * 2.4) * 0.5], [size, size, size])), NOTES[(i * 5) % NOTES.length]!, 1);
   }
 }
