@@ -18,7 +18,7 @@ import { VeinError } from "../protocol/errors.ts";
 import { readPeer } from "../protocol/identity.ts";
 import type { Identity, Peer } from "../protocol/identity.ts";
 import { formatControl, parseControl } from "./control.ts";
-import type { Control, FileControl, Numbers, Past } from "./control.ts";
+import type { FileControl, Have, Numbers, Past } from "./control.ts";
 import { History, MAX_PAST_AGE } from "./history.ts";
 import { isNext } from "./next.ts";
 import { Stream } from "./stream.ts";
@@ -123,7 +123,7 @@ interface Neighbor {
   link: Link;
   /** この接続で送ったか、相手から受け取ったもの。 */
   sent: WeakSet<Held>;
-  have: Extract<Control, { type: "have" }> | undefined;
+  have: Have | undefined;
   haveAt: number;
   lastHave: string;
   lastHaveAt: number;
@@ -440,47 +440,60 @@ export class Delivery {
     const control = parseControl(text);
     if (control === "malformed") return this.#violation(from, neighbor);
     if (control === "unknown") return;
-    if (control.type === "past") return this.#receivePast(from, neighbor, control);
-    if (control.type === "past-want") {
-      if (++neighbor.pastPages > MAX_PAST_PAGES) return;
-      const profile = (id: string) => (id === this.#me.nodeId ? this.#profile : this.#members.get(id)?.profile)?.bytes;
-      neighbor.link.send("ctl", formatControl(this.#history.page(control, this.#now(), profile)));
-      return;
+    switch (control.type) {
+      case "have":
+        return this.#receiveHave(from, neighbor, control);
+      case "ack":
+        return this.#receiveAck(from, control.direct);
+      case "past":
+        return this.#receivePast(from, neighbor, control);
+      case "past-want": {
+        if (++neighbor.pastPages > MAX_PAST_PAGES) return;
+        const profile = (id: string) => (id === this.#me.nodeId ? this.#profile : this.#members.get(id)?.profile)?.bytes;
+        neighbor.link.send("ctl", formatControl(this.#history.page(control, this.#now(), profile)));
+        return;
+      }
+      case "mic":
+        return this.#events.onMic(from, control.on);
+      default:
+        return this.#events.onFileControl(from, control);
     }
-    if (control.type === "mic") return this.#events.onMic(from, control.on);
-    if (control.type !== "have" && control.type !== "ack") return this.#events.onFileControl(from, control);
+  }
+
+  #receiveHave(from: string, neighbor: Neighbor, have: Have): void {
     const now = this.#now();
     const member = this.#members.get(from)!;
-    if (control.type === "ack") {
-      const done = Math.min(control.direct, this.#directSeq.get(from) ?? 0);
-      this.#directDone.set(from, Math.max(done, this.#directDone.get(from) ?? 0));
-      for (const [seq, outgoing] of member.outbox) {
-        if (seq > done) continue;
-        member.outbox.delete(seq);
-        member.outboxBytes -= outgoing.bytes.length;
-        outgoing.resolve();
-      }
-      return;
-    }
-
     const first = !neighbor.have;
-    neighbor.have = control;
+    neighbor.have = have;
     neighbor.haveAt = now;
-    for (const [sender, start] of control.start ?? []) {
+    for (const [sender, start] of have.start ?? []) {
       if (sender === from) this.#deliver(from, member.messages.anchor(start, now), false);
       else this.#members.get(sender)?.messages.claim(start, now);
     }
     // 自分の参加した時点の番号を知る人がいなければ、今の番号で代える。
-    for (const [sender, upTo] of control.messages) {
-      if (!control.start?.has(sender)) this.#members.get(sender)?.messages.claim(upTo, now);
+    for (const [sender, upTo] of have.messages) {
+      if (!have.start?.has(sender)) this.#members.get(sender)?.messages.claim(upTo, now);
     }
-    if (control.directStart !== undefined) {
-      this.#deliver(from, member.direct.anchor(control.directStart, now), true);
+    if (have.directStart !== undefined) {
+      this.#deliver(from, member.direct.anchor(have.directStart, now), true);
     }
     // 始点が決まったことをすぐ伝え、参加してから繋がるまでの間に送られた分を、待たずにもらう。
     if (first) this.#sendHave(neighbor);
     this.#repair(from, neighbor, first);
     this.#askPast();
+  }
+
+  /** upTo は、自分が送った 1 人宛てのものを、相手がどこまで受け取ったか。 */
+  #receiveAck(from: string, upTo: number): void {
+    const member = this.#members.get(from)!;
+    const done = Math.min(upTo, this.#directSeq.get(from) ?? 0);
+    this.#directDone.set(from, Math.max(done, this.#directDone.get(from) ?? 0));
+    for (const [seq, outgoing] of member.outbox) {
+      if (seq > done) continue;
+      member.outbox.delete(seq);
+      member.outboxBytes -= outgoing.bytes.length;
+      outgoing.resolve();
+    }
   }
 
   #deliver(from: string, ready: Received[], direct: boolean): void {

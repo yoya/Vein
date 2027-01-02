@@ -1,22 +1,23 @@
 // 参加の受付と仲介。設計は docs/DESIGN.md の 3 章。
 // 通信の手段には触れず、文字列のやりとりだけを扱う。
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { fromBase64Url } from "../protocol/bytes.ts";
 import { readPeer } from "../protocol/identity.ts";
 import {
-  CHALLENGE_SIZE,
   JOIN_LABEL,
   MAX_LISTED_ROOMS,
   PROTOCOL_VERSION,
   joinParts,
   parseClientMessage,
 } from "../protocol/messages.ts";
-import type { ErrorReason, JoinMessage, ListedRoom, Member, ServerMessage, TurnAccess } from "../protocol/messages.ts";
+import type { JoinMessage, ListedRoom, Member, TurnAccess } from "../protocol/messages.ts";
 import { publicRoomId } from "../protocol/room.ts";
 import { Buckets } from "./buckets.ts";
-import { limitKey, maskIp } from "./client-ip.ts";
+import { maskIp } from "./client-ip.ts";
+import { MESSAGE_RATE, Session } from "./session.ts";
+import type { Connection } from "./session.ts";
 import { Topology } from "./topology.ts";
 import type { Rates, TurnCredentials } from "./turn.ts";
 
@@ -24,8 +25,6 @@ const SECOND = 1000;
 const JOIN_DEADLINE = 10 * SECOND;
 const ALIVE_INTERVAL = 20 * SECOND;
 const ALIVE_DEADLINE = 3 * ALIVE_INTERVAL;
-const MESSAGE_RATE = 50;
-const MESSAGE_BURST = 400;
 /** 待っている人がいるときに、続けて話せる時間。 */
 const TALK_LIMIT = 5 * 60 * SECOND;
 /** 退出させられた人の回線から、同じルームに入れない時間。無関係な人も同じ IP を使うことがあるので、期限を付ける。 */
@@ -104,15 +103,7 @@ export interface HubOptions {
   log?: (line: string) => void;
 }
 
-/** ノードとの 1 本の接続。 */
-export interface Connection {
-  /** 相手の IP アドレス。上限は、IPv6 なら /64 ごとに数える。 */
-  ip: string;
-  send(text: string): void;
-  close(): void;
-}
-
-interface Participant {
+export interface Participant {
   member: Member;
   /** 上限と締め出しに使う IP。 */
   ip: string;
@@ -121,7 +112,7 @@ interface Participant {
   lostAt: number | undefined;
 }
 
-interface Room {
+export interface Room {
   id: string;
   /** 記録の中で見分けるための番号。起動し直すと 1 に戻る。 */
   number: number;
@@ -233,30 +224,9 @@ export class Hub {
   /** 定期的に呼ぶ。期限の過ぎたものを片付け、生きているかを確かめる。 */
   sweep(): void {
     const now = this.#now();
-    for (const session of this.#sessions) {
-      const deadline = session.participant ? ALIVE_DEADLINE : JOIN_DEADLINE;
-      const since = session.participant ? session.heardAt : session.openedAt;
-      if (since + deadline <= now) session.close("timeout");
-      else if (session.participant && session.askedAt + ALIVE_INTERVAL <= now) {
-        session.askedAt = now;
-        session.send({ type: "alive" });
-      }
-    }
-    for (const room of this.#rooms.values()) {
-      for (const p of room.participants.values()) {
-        if (p.lostAt === undefined || p.lostAt + this.#limits.rejoinGrace > now) continue;
-        this.#remove(room, p);
-        this.#log(`expire ${this.#describe(room)} ip=${maskIp(p.ip)}`);
-      }
-    }
-    for (const room of this.#rooms.values()) {
-      if (room.topology.direct || room.mics.length <= this.#limits.speakers) continue;
-      const talking = room.mics.slice(0, this.#limits.speakers);
-      const longest = talking.reduce((a, b) => (b.since! < a.since! ? b : a));
-      if (longest.since! + TALK_LIMIT > now) continue;
-      room.participants.get(longest.nodeId)?.session?.send({ type: "mic-expired" });
-      this.#releaseMic(room, longest.nodeId);
-    }
+    this.#sweepSessions(now);
+    this.#sweepParticipants(now);
+    this.#rotateSpeakers(now);
     if (this.#countedAt + COUNT_INTERVAL <= now) {
       this.#countedAt = now;
       const count = `count connections=${this.#sessions.size} rooms=${this.#rooms.size} nodes=${this.#nodeCount()}`;
@@ -266,6 +236,42 @@ export class Hub {
     this.#joins.sweep(now);
     this.#publicJoins.sweep(now);
     for (const [key, until] of this.#bans) if (until <= now) this.#bans.delete(key);
+  }
+
+  /** 返事のない接続を切り、ほかには生きているかを尋ねる。 */
+  #sweepSessions(now: number): void {
+    for (const session of this.#sessions) {
+      const deadline = session.participant ? ALIVE_DEADLINE : JOIN_DEADLINE;
+      const since = session.participant ? session.heardAt : session.openedAt;
+      if (since + deadline <= now) session.close("timeout");
+      else if (session.participant && session.askedAt + ALIVE_INTERVAL <= now) {
+        session.askedAt = now;
+        session.send({ type: "alive" });
+      }
+    }
+  }
+
+  /** 切れたまま戻らない人を、去ったとみなす。 */
+  #sweepParticipants(now: number): void {
+    for (const room of this.#rooms.values()) {
+      for (const p of room.participants.values()) {
+        if (p.lostAt === undefined || p.lostAt + this.#limits.rejoinGrace > now) continue;
+        this.#remove(room, p);
+        this.#log(`expire ${this.#describe(room)} ip=${maskIp(p.ip)}`);
+      }
+    }
+  }
+
+  /** 待っている人がいれば、一番長く話している人と替える。 */
+  #rotateSpeakers(now: number): void {
+    for (const room of this.#rooms.values()) {
+      if (room.topology.direct || room.mics.length <= this.#limits.speakers) continue;
+      const talking = room.mics.slice(0, this.#limits.speakers);
+      const longest = talking.reduce((a, b) => (b.since! < a.since! ? b : a));
+      if (longest.since! + TALK_LIMIT > now) continue;
+      room.participants.get(longest.nodeId)?.session?.send({ type: "mic-expired" });
+      this.#releaseMic(room, longest.nodeId);
+    }
   }
 
   async #handle(session: Session, text: string): Promise<void> {
@@ -316,6 +322,7 @@ export class Hub {
     }
   }
 
+  /** 入ろうとした人を確かめる。 */
   async #join(session: Session, message: JoinMessage): Promise<void> {
     if (message.version !== PROTOCOL_VERSION) return session.fail("version");
     if (session.participant || !this.#options.servers.includes(message.server)) {
@@ -327,71 +334,44 @@ export class Hub {
     if (perIp && !this.#joins.take(ip, 1, perIp.joinsPerMinute / 60, this.#now(), perIp.joinsPerMinute)) {
       return session.fail("rate-limited", `joins>${perIp.joinsPerMinute}/min`);
     }
-
     const { publicRooms } = this.#limits;
+    const { roomId, publicKey, signature } = message;
     if (message.public) {
       if (!publicRooms) return session.fail("public-off");
       const { joinsPerMinute } = publicRooms.perIp;
       if (perIp && !this.#publicJoins.take(ip, 1, joinsPerMinute / 60, this.#now(), joinsPerMinute)) {
         return session.fail("rate-limited", `public-joins>${joinsPerMinute}/min`);
       }
+      if (this.#moderation.closedRooms.has(roomId)) return session.fail("closed");
+      const { list } = message.public;
+      if (list !== undefined && (await publicRoomId(list)) !== roomId) return session.fail("bad-request");
+    } else if (roomId === publicRooms?.standing?.id) {
+      // private room が同じ番号を先に取ると、誰も入れなくなる。
+      return session.fail("denied");
     }
-
-    const { roomId, publicKey, proof, signature } = message;
-    const list = message.public?.list;
-    if (message.public && this.#moderation.closedRooms.has(roomId)) return session.fail("closed");
-    const standing = publicRooms?.standing;
-    // private room が同じ番号を先に取ると、誰も入れなくなる。
-    if (!message.public && roomId === standing?.id) return session.fail("denied");
-    if (list !== undefined && (await publicRoomId(list)) !== roomId) return session.fail("bad-request");
     const peer = await readPeer(fromBase64Url(publicKey)!);
     const parts = joinParts(session.challenge, roomId, message.server);
     if (!peer || !(await peer.verify(fromBase64Url(signature)!, JOIN_LABEL, ...parts))) {
       return session.fail("denied");
     }
+    if (!session.closed) this.#enter(session, message, peer.nodeId);
+  }
 
-    // ここから先は待たない。確かめた状態が、途中で変わらないようにする。
-    if (session.closed) return;
+  /** 確かめ終えた人を、ルームに入れる。確かめた状態が途中で変わらないよう、ここでは何も待たない。 */
+  #enter(session: Session, message: JoinMessage, nodeId: string): void {
+    const { roomId, publicKey, proof } = message;
     if (message.public && this.#moderation.closedRooms.has(roomId)) return session.fail("closed");
     const admissionHash = message.admission === undefined ? undefined : createHash("sha256").update(message.admission).digest();
-    let room = this.#rooms.get(roomId);
-    if (room && !isSame(room.admissionHash, admissionHash)) return session.fail("denied");
+    const known = this.#rooms.get(roomId);
+    if (known && !isSame(known.admissionHash, admissionHash)) return session.fail("denied");
 
-    const { nodeId } = peer;
-    let participant = room?.participants.get(nodeId);
-    const isNew = !participant;
+    const before = known?.participants.get(nodeId);
     const forward = message.forward ?? true;
-    if (!participant) {
-      if ((this.#bans.get(`${roomId}/${ip}`) ?? 0) > this.#now()) return session.fail("banned");
-      if (message.public && perIp) {
-        const { connections } = publicRooms!.perIp;
-        const mine = this.#sessionCountFor(ip, true);
-        if (mine >= connections) return session.fail("rate-limited", `public-connections=${mine}/${connections}`);
-      }
-      const roomMembers = message.public ? publicRooms!.roomMembers : this.#limits.roomMembers;
-      const reachable = room?.topology.canAdd(forward) ?? true;
-      if (!reachable || (room?.participants.size ?? 0) >= roomMembers || this.#nodeCount() >= this.#limits.nodes) {
-        return session.fail("room-full", `members=${room?.participants.size ?? 0}/${roomMembers} nodes=${this.#nodeCount()}/${this.#limits.nodes}${reachable ? "" : " unreachable"}`);
-      }
-      participant = { member: { nodeId, publicKey, ...(proof !== undefined && { proof }) }, ip, session: undefined, lostAt: undefined };
-    }
-    if (!room) {
-      const isStanding = roomId === standing?.id;
-      const listed = !isStanding && list !== undefined && publicRooms!.list && (!perIp || this.#canList(ip)) ? { name: list, ip } : undefined;
-      room = {
-        id: roomId,
-        number: ++this.#roomNumber,
-        admissionHash,
-        listed,
-        owner: message.public && !isStanding ? nodeId : undefined,
-        heir: undefined,
-        kicked: new Set(),
-        participants: new Map(),
-        topology: new Topology(this.#limits.directMembers),
-        mics: [],
-      };
-      this.#rooms.set(roomId, room);
-    }
+    if (!before && !this.#hasSpace(session, message, known, forward)) return;
+    const ip = session.limitKey;
+    const participant: Participant = before ??
+      { member: { nodeId, publicKey, ...(proof !== undefined && { proof }) }, ip, session: undefined, lostAt: undefined };
+    const room = known ?? this.#openRoom(session, message, nodeId, admissionHash);
     const previous = participant.session;
     participant.session = session;
     participant.ip = ip;
@@ -400,17 +380,71 @@ export class Hub {
     session.room = room;
     session.participant = participant;
     previous?.fail("replaced");
-    this.#log(`${isNew ? "join" : "rejoin"} c${session.number} ${this.#describe(room)} ip=${maskIp(session.connection.ip)}`);
+    this.#log(`${before ? "rejoin" : "join"} c${session.number} ${this.#describe(room)} ip=${maskIp(session.connection.ip)}`);
+    this.#welcome(room, participant, session, forward, !before);
+  }
 
+  /** 新しい人が入れるか。入れなければ、理由を伝えて切る。 */
+  #hasSpace(session: Session, message: JoinMessage, room: Room | undefined, forward: boolean): boolean {
+    const { publicRooms, nodes, roomMembers } = this.#limits;
+    const ip = session.limitKey;
+    if ((this.#bans.get(`${message.roomId}/${ip}`) ?? 0) > this.#now()) {
+      session.fail("banned");
+      return false;
+    }
+    if (message.public && this.#perIp(session)) {
+      const { connections } = publicRooms!.perIp;
+      const mine = this.#sessionCountFor(ip, true);
+      if (mine >= connections) {
+        session.fail("rate-limited", `public-connections=${mine}/${connections}`);
+        return false;
+      }
+    }
+    const members = room?.participants.size ?? 0;
+    const limit = message.public ? publicRooms!.roomMembers : roomMembers;
+    const nodeCount = this.#nodeCount();
+    const reachable = room?.topology.canAdd(forward) ?? true;
+    if (reachable && members < limit && nodeCount < nodes) return true;
+    session.fail("room-full", `members=${members}/${limit} nodes=${nodeCount}/${nodes}${reachable ? "" : " unreachable"}`);
+    return false;
+  }
+
+  #openRoom(session: Session, message: JoinMessage, nodeId: string, admissionHash: Buffer | undefined): Room {
+    const id = message.roomId;
+    const ip = session.limitKey;
+    const { publicRooms, directMembers } = this.#limits;
+    const name = message.public?.list;
+    const isStanding = id === publicRooms?.standing?.id;
+    const canList = !isStanding && publicRooms?.list && (!this.#perIp(session) || this.#canList(ip));
+    const room: Room = {
+      id,
+      number: ++this.#roomNumber,
+      admissionHash,
+      listed: name !== undefined && canList ? { name, ip } : undefined,
+      owner: message.public && !isStanding ? nodeId : undefined,
+      heir: undefined,
+      kicked: new Set(),
+      participants: new Map(),
+      topology: new Topology(directMembers),
+      mics: [],
+    };
+    this.#rooms.set(id, room);
+    return room;
+  }
+
+  /** 入った人に今の様子を、ほかの人に入ったことを伝える。 */
+  #welcome(room: Room, participant: Participant, session: Session, forward: boolean, isNew: boolean): void {
+    const { nodeId } = participant.member;
     const wasDirect = room.topology.direct;
     const changed = room.topology.set(nodeId, forward);
     const others = [...room.participants.values()].filter((p) => p !== participant);
+    const isListed = (room.listed !== undefined || room.id === this.#limits.publicRooms?.standing?.id) && !this.#moderation.hiddenRooms.has(room.id);
     session.send({
       type: "welcome",
       members: others.map((p) => p.member),
       turn: this.#turnAccess(room, nodeId),
       topology: room.topology.get(nodeId),
-      ...(message.public && { listed: (room.listed !== undefined || roomId === standing?.id) && !this.#moderation.hiddenRooms.has(roomId) }),
+      ...(!room.admissionHash && { listed: isListed }),
       ...(room.owner !== undefined && { owner: room.owner }),
       now: this.#now(),
     });
@@ -533,73 +567,4 @@ function isIn(ips: BlockList, { connection: { ip } }: Session): boolean {
 /** private room どうしで資格が同じか、どちらも public room か。 */
 function isSame(a: Buffer | undefined, b: Buffer | undefined): boolean {
   return a && b ? timingSafeEqual(a, b) : a === b;
-}
-
-export class Session {
-  readonly connection: Connection;
-  /** 記録の中で見分けるための番号。 */
-  readonly number: number;
-  /** 入ろうとしたルームの種類。 */
-  asked: "public" | "private" | undefined;
-  /** こちらから切った理由か、退出。相手から切れたら undefined。 */
-  endedBy: string | undefined;
-  /** 上限を数える単位。 */
-  readonly limitKey: string;
-  readonly challenge = randomBytes(CHALLENGE_SIZE).toString("base64url");
-  readonly openedAt: number;
-  heardAt: number;
-  askedAt: number;
-  room: Room | undefined;
-  participant: Participant | undefined;
-  closed = false;
-  readonly #bucket = new Buckets();
-  readonly #onMessage: (text: string) => Promise<void>;
-  readonly #onClose: () => void;
-  #queue: Promise<void> = Promise.resolve();
-
-  constructor(connection: Connection, number: number, now: number, onMessage: (text: string) => Promise<void>, onClose: () => void) {
-    this.connection = connection;
-    this.number = number;
-    this.limitKey = limitKey(connection.ip);
-    this.openedAt = this.heardAt = this.askedAt = now;
-    this.#onMessage = onMessage;
-    this.#onClose = onClose;
-  }
-
-  /** 届いた順に、1 つずつ処理する。 */
-  receive(text: string): Promise<void> {
-    this.#queue = this.#queue.then(async () => {
-      if (this.closed) return;
-      try {
-        await this.#onMessage(text);
-      } catch (error) {
-        console.error("hub: 処理中のエラー", error);
-        this.close("internal-error");
-      }
-    });
-    return this.#queue;
-  }
-
-  allow(now: number): boolean {
-    return this.#bucket.take("", 1, MESSAGE_RATE, now, MESSAGE_BURST);
-  }
-
-  send(message: ServerMessage): void {
-    if (!this.closed) this.connection.send(JSON.stringify(message));
-  }
-
-  /** detail は記録にだけ残す。相手には、上限の数を教えない。 */
-  fail(reason: ErrorReason, detail?: string): void {
-    this.send({ type: "error", reason });
-    this.close(detail ? `${reason} ${detail}` : reason);
-  }
-
-  /** こちらから閉じるときも、相手から切れたときも呼ぶ。 */
-  close(endedBy?: string): void {
-    if (this.closed) return;
-    this.endedBy = endedBy;
-    this.closed = true;
-    this.connection.close();
-    this.#onClose();
-  }
 }

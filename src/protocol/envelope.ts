@@ -1,6 +1,6 @@
 // ノード間を流れるデータの形。設計は docs/DESIGN.md の 6.1。
 
-import { frame, fromBase64Url, toBase64Url, utf8 } from "./bytes.ts";
+import { fromBase64Url, toBase64Url, utf8 } from "./bytes.ts";
 import type { Bytes } from "./bytes.ts";
 import type { Identity, Peer } from "./identity.ts";
 
@@ -51,6 +51,21 @@ export interface Envelope extends Content {
 
 export function isTypeName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
+}
+
+/** Vein 自身が決めた種類の中身を作る。 */
+export function toJson(type: string, data: unknown): Content {
+  return { type, typeVersion: 1, format: Format.Json, body: utf8(JSON.stringify(data)) };
+}
+
+/** 中身を読む。正しい JSON でなければ undefined。JSON でない形なら、バイト列のまま返す。 */
+export function readJson({ format, body }: Content): unknown {
+  if (format === Format.Binary) return body;
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+  } catch {
+    return undefined;
+  }
 }
 
 /** 封筒に入れたときの大きさ。 */

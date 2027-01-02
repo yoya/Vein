@@ -37,21 +37,24 @@ export type FileControl =
   /** 頼まれた断片を送れない。 */
   | { type: "none"; file: string; chunk: number };
 
+/** 受信状況。変わったときに送る。 */
+export interface Have {
+  type: "have";
+  /** 送信者ごとに、どこまで続けて受け取ったか。 */
+  messages: Numbers;
+  /** 持っている紹介の番号。 */
+  profiles: Numbers;
+  /** 相手が参加した時点の番号。相手の始点になる。繋がった直後だけ付ける。 */
+  start?: Numbers;
+  /** 相手宛てのうち、受け取りを確かめ終えた番号。繋がった直後だけ付ける。 */
+  directStart?: number;
+}
+
 export type Control =
   | FileControl
   | PastWant
   | Past
-  | {
-      type: "have";
-      /** 送信者ごとに、どこまで続けて受け取ったか。 */
-      messages: Numbers;
-      /** 持っている紹介の番号。 */
-      profiles: Numbers;
-      /** 相手が参加した時点の番号。相手の始点になる。繋がった直後だけ付ける。 */
-      start?: Numbers;
-      /** 相手宛てのうち、受け取りを確かめ終えた番号。繋がった直後だけ付ける。 */
-      directStart?: number;
-    }
+  | Have
   /** 相手から自分宛てのものを、どこまで受け取ったか。 */
   | { type: "ack"; direct: number }
   /** 送り手がマイクを入れているか。繋がった直後は、切れているものとする。 */

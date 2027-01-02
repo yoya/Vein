@@ -2,33 +2,28 @@
 
 import type { Bytes } from "../protocol/bytes.ts";
 import { fromBase64Url, toBase64Url, utf8 } from "../protocol/bytes.ts";
-import { Format, isTypeName } from "../protocol/envelope.ts";
+import { Format, isTypeName, readJson, toJson } from "../protocol/envelope.ts";
 import type { Content, Envelope } from "../protocol/envelope.ts";
 import { VeinError } from "../protocol/errors.ts";
-import type { ErrorCode } from "../protocol/errors.ts";
-import {
-  CHUNK_SIZE,
-  MAX_FILE_NAME,
-  MAX_FILE_SIZE,
-  fileId,
-  hashChunk,
-  isMime,
-  readManifest,
-} from "../protocol/file.ts";
+import { CHUNK_SIZE, MAX_FILE_NAME, MAX_FILE_SIZE, fileId, hashChunk, isMime, readManifest } from "../protocol/file.ts";
 import type { Manifest } from "../protocol/file.ts";
 import { readIcon } from "../protocol/icon.ts";
 import { createIdentity } from "../protocol/identity.ts";
+import type { Identity } from "../protocol/identity.ts";
 import { formatInvite, parseInvite } from "../protocol/invite.ts";
 import type { Invite } from "../protocol/invite.ts";
 import { isPersonKey, provePerson, readPerson } from "../protocol/person.ts";
-import { createRoomKey, isDisplayName, normalizeName, normalizeRoomName, openPrivateRoom, publicRoomId } from "../protocol/room.ts";
+import { createRoomKey, normalizeName, normalizeRoomName, openPrivateRoom, publicRoomId } from "../protocol/room.ts";
 import { Delivery, MAX_NEAR } from "./delivery.ts";
 import { Files } from "./files.ts";
 import { Mesh } from "./mesh.ts";
+import type { MeshEvents } from "./mesh.ts";
 import { makeIcon, makePreview } from "./preview.ts";
+import { MAX_LISTED_TYPES, MAX_ROOM_NAME_COUNT, readProfile } from "./profile.ts";
+import type { Introduction, RoomName } from "./profile.ts";
 import { RelayVoice } from "./relay-voice.ts";
+import type { JoinOptions, Member, Mic, RoomEvents, SendFileOptions, TypeDefinition } from "./room-types.ts";
 import { Voice } from "./voice.ts";
-import type { MicState } from "./voice.ts";
 
 const TICK = 500;
 /** 紹介が届くのを待つ時間。過ぎたら、名前なしで知らせる。まだ誰とも繋がっていなければ、繋がるまで待つ。 */
@@ -37,10 +32,7 @@ const MAX_PROFILE_WAIT = 20_000;
 const MAX_WAITING = 1000;
 /** ほかの人が決めたルーム名を、自分の紹介にも載せるまでの時間。全員が一斉に送らないよう、ばらつかせる。 */
 const ROOM_NAME_DELAY = 1000;
-/** ルーム名を変えた回数の上限。 */
-const MAX_ROOM_NAME_COUNT = 1_000_000_000;
 const MAX_TEXT_BYTES = 8 * 1024;
-const MAX_LISTED_TYPES = 64;
 /** 作り直さずに使い回すアイコンの数。 */
 const MAX_ICONS = 300;
 const FILE_TYPE = "vein.file";
@@ -48,158 +40,6 @@ const FILE_TYPE = "vein.file";
 const REMOVE_TYPE = "vein.remove";
 /** SVG はスクリプトを含められるので、画像として扱わない。 */
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-
-export interface Profile {
-  /** 画面に出す名前。64 文字まで。 */
-  name: string;
-  /** アプリの名前。例 org.example.chat */
-  app: string;
-  /**
-   * 名前に添える画像。全員に見える。渡すときはどんな大きさでもよく、64×64 までの JPEG に縮めて送る。
-   * Member では、縮めたもの。本人が選んだだけなので、同じ画像でも同じ人とは限らない。
-   */
-  icon?: Blob;
-}
-
-export interface Member extends Profile {
-  nodeId: string;
-  /** その人のアプリが扱える種類。 */
-  types: string[];
-  /**
-   * 同じ人のほかの端末や、入り直した後と同じ値になる。確かめ済みで、名前と違って偽れない。
-   * 本人の鍵を使っていない人では undefined。ルームごとに違うので、別のルームの人とは比べられない。
-   */
-  person?: string;
-}
-
-/** 種類ごとの版と、中身の検査。check が false を返したものは、アプリに渡らない。 */
-export interface TypeDefinition {
-  version: number;
-  check(data: unknown, version: number): boolean;
-}
-
-/** 画面に出すルーム名と、変えた回数。回数の多いほうが新しい。 */
-interface RoomName {
-  name: string;
-  n: number;
-}
-
-export interface JoinOptions {
-  profile: Profile;
-  /** private room で、画面に出すルーム名。64 文字まで。すでに名前のあるルームでは、使われない。 */
-  roomName?: string;
-  /** createPersonKey で作った本人の鍵。同じ鍵を使う端末は、同じ人として見える。知られると、なりすまされる。 */
-  person?: string;
-  /** アプリが独自に使う種類。名前は、自分が持つドメイン名を逆順にしたもので始める。 */
-  types?: Record<string, TypeDefinition>;
-  /**
-   * 大人数のルームで、ほかの人に届くものを次へ渡す役を引き受けるか。
-   * 省けば、スマートフォンとタブレットでは断り、ほかでは引き受ける。
-   */
-  forward?: boolean;
-  /** 直接の経路を使わない。試験用。 */
-  relayOnly?: boolean;
-}
-
-export interface Incoming {
-  from: Member;
-  type: string;
-  version: number;
-  /** JSON の値か、Uint8Array。その種類の check を通っている。形は type で見分ける。 */
-  data: any;
-  /** 自分が受け取った時刻。past なら、渡してくれた人が受け取ったという時刻。 */
-  at: Date;
-  /** 自分が参加する前か、離れている間に送られたもの。from は、もうルームにいないことがある。 */
-  past: boolean;
-}
-
-export interface IncomingFile {
-  /** 消されたときに、file-remove で見分けるための ID。 */
-  id: string;
-  from: Member;
-  /** 自分だけに宛てられたもの。 */
-  direct: boolean;
-  name: string;
-  /** 送った人の申告。中身と合っているとは限らない。 */
-  mime: string;
-  size: number;
-  /** 画面に出してよい形式の画像か。 */
-  isImage: boolean;
-  /** 画像の小さなプレビュー。中身を受け取らなくても、すぐ見せられる。 */
-  preview: Blob | undefined;
-  /** Incoming と同じ。past のときは、中身を持っている人がもういないことがある。 */
-  at: Date;
-  past: boolean;
-  /**
-   * 中身を集める。呼ぶまでは何も受け取らない。
-   * 画像以外の Blob の type は application/octet-stream になる。HTML などが、アプリの権限で動くのを防ぐため。
-   * ふつうは、持っている人みんなから集め、集めた分をほかの人にも配る。
-   * onlySender なら、送った人からだけ受け取り、配らない。送った人がルームにいなければ、受け取れない。
-   */
-  blob(options?: { onProgress?: (ratio: number) => void; onlySender?: boolean }): Promise<Blob>;
-}
-
-export interface SendFileOptions {
-  /** 1 人だけに送る。 */
-  to?: string;
-  /** 相手に見せる名前。File なら省ける。 */
-  name?: string;
-  /** 相手ごとの、受け取った割合（0〜1）。受け取り始めない人の分は呼ばれない。 */
-  onProgress?: (progress: { nodeId: string; ratio: number }) => void;
-}
-
-export interface RoomEvents {
-  "member-join": Member;
-  "member-leave": Member;
-  /** 誰かが名前を変えた。member は、もう新しい名前になっている。 */
-  "member-rename": { member: Member; oldName: string };
-  /** 誰かがアイコンを付けたか、変えたか、外した。入った人のアイコンは、member-join で渡される。 */
-  "member-icon": Member;
-  /** ルーム名が付いたか、変わった。自分で変えたときと、入った直後にほかの人から伝わったときにも起きる。 */
-  "room-rename": { name: string };
-  /** send で送られたもの。direct は、自分だけに宛てられたもの。 */
-  message: Incoming & { direct: boolean };
-  /** publish で送られた、最新の値。 */
-  value: Incoming;
-  /** 誰かがファイルか画像を送った。 */
-  file: IncomingFile;
-  /** 送った人が、ファイルを消した。id は file で渡したもの。表示しているものを消す。 */
-  "file-remove": { id: string };
-  /** 声が届き始めた。同じ人でも、マイクを入れ直すか繋ぎ直すたびに起きる。 */
-  audio: { from: Member; stream: MediaStream };
-  /** マイクを入れていて、声が届いている人。自分は含まない。変わるたびに起きる。大人数のルームでは、全員に話す 4 人と、近くで話す人。 */
-  speakers: Member[];
-  /**
-   * 自分のマイクが入ったか、切れたか、話す順番が変わった。マイクを抜かれたときにも切れる。
-   * 大人数のルームで待っている人がいると、5 分で切れる。近くの人にだけ話しているときは切れない。
-   */
-  mic: MicState;
-  /** このアプリが扱えない種類。 */
-  unknown: { from: Member; type: string; version: number };
-  /** 届かずに失われたメッセージの数。 */
-  gap: { from: Member; count: number };
-  /** public room の作成者が決まったか、替わった。nodeId は自分のこともある。 */
-  "owner-change": { nodeId: string };
-  reconnecting: undefined;
-  reconnected: undefined;
-  "security-error": { nodeId: string; detail: string };
-  /** 戻れない理由で終わった。leave() では起きない。 */
-  closed: { reason: ErrorCode };
-}
-
-/** 自分のマイク。 */
-export interface Mic extends Readonly<MicState> {
-  /**
-   * 話し始める。利用者に許可を求めて、マイクを開く。大人数のルームでは、順番が来て話し始めるまで待つ。
-   * 待つ間に release を呼ぶと、話さずに終わる。
-   * track を渡すと、マイクの代わりにそれを送る。渡した track は、release しても止めない。
-   * scope を near にすると、setNear で選んだ人にだけ話す。順番を待たず、離れた所で何組でも同時に話せる。
-   * 大人数のルームでは、互いに選んでいる人の間でだけ聞こえる。
-   */
-  request(options?: { track?: MediaStreamTrack; scope?: "all" | "near" }): Promise<void>;
-  /** 話すのをやめ、マイクを閉じる。 */
-  release(): void;
-}
 
 const STANDARD_TYPES: Record<string, TypeDefinition> = {
   "vein.text": {
@@ -256,7 +96,7 @@ interface Entry {
   waiting: (() => void)[];
   timer: ReturnType<typeof setTimeout> | undefined;
   /** 最後に届いた紹介。 */
-  latest?: Content;
+  latest?: Introduction;
 }
 
 export class Room {
@@ -345,8 +185,12 @@ export class Room {
     this.#manage("owner", nodeId);
   }
 
-  #manage(type: "kick" | "owner", nodeId: string): void {
+  #checkJoined(): void {
     if (this.#left) throw new VeinError("left", "ルームを離れた後");
+  }
+
+  #manage(type: "kick" | "owner", nodeId: string): void {
+    this.#checkJoined();
     if (this.owner !== this.nodeId) throw new VeinError("not-owner", "public room の作成者ではない");
     if (!this.#entries.has(nodeId)) throw new VeinError("not-member", "ルームにいない人");
     this.#mesh.manage(type, nodeId);
@@ -374,7 +218,7 @@ export class Room {
 
   /** 自分の名前を変える。ほかの人には member-rename で伝わる。 */
   async setName(name: string): Promise<void> {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     this.#myName = checkName(name);
     await this.#introduce();
   }
@@ -387,7 +231,7 @@ export class Room {
   /** 自分のアイコンを変える。undefined なら外す。ほかの人には member-icon で伝わる。 */
   async setIcon(image: Blob | undefined): Promise<void> {
     const icon = await checkIcon(image);
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     this.#myIcon = icon;
     await this.#introduce();
   }
@@ -399,7 +243,7 @@ export class Room {
 
   /** private room の名前を変える。参加者なら誰でも変えられる。全員に room-rename で伝わる。 */
   async setRoomName(name: string): Promise<void> {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     if (this.kind === "public") throw new VeinError("not-supported", "public room の名前は変えられない");
     const next = normalizeRoomName(name);
     if (next === this.roomName) return;
@@ -423,7 +267,7 @@ export class Room {
 
   /** 近くにいる人を選ぶ。8 人まで。次に呼ぶまで、その人たちと直接繋がり続ける。 */
   setNear(nodeIds: string[]): void {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     const near = [...new Set(nodeIds)];
     if (near.length > MAX_NEAR) throw new VeinError("invalid-data", `近くの人は ${MAX_NEAR} 人まで`);
     if (!near.every((id) => this.#entries.has(id))) throw new VeinError("not-member", "ルームにいない人");
@@ -433,7 +277,7 @@ export class Room {
 
   /** ファイルか画像を送る。20 MB まで。知らせ終わったら、removeFile に使う ID を返す。中身は、相手が受け取り始めてから送る。 */
   async sendFile(file: Blob, { to, name, onProgress }: SendFileOptions = {}): Promise<string> {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     if (file.size > MAX_FILE_SIZE) {
       throw new VeinError("too-large", `ファイルが大きすぎる（${file.size} バイト、上限 ${MAX_FILE_SIZE} バイト）`);
     }
@@ -456,11 +300,10 @@ export class Room {
       salt: toBase64Url(crypto.getRandomValues(new Uint8Array(16))),
       ...(preview && { preview: toBase64Url(preview) }),
     };
-    const body = utf8(JSON.stringify(manifest));
-    const hash = await fileId(body);
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    const content = toJson(FILE_TYPE, manifest);
+    const hash = await fileId(content.body);
+    this.#checkJoined();
     this.#files.share(hash, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })));
-    const content = { type: FILE_TYPE, typeVersion: 1, format: Format.Json, body };
     const seq = await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
     const id = publicId(this.nodeId, seq, to);
     this.#sentFiles.set(id, hash);
@@ -472,13 +315,13 @@ export class Room {
    * 相手が保存したものは消せない。入り直す前に送ったものも消せない。
    */
   async removeFile(id: string): Promise<void> {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     const hash = this.#sentFiles.get(id);
     if (hash === undefined) throw new VeinError("invalid-data", "自分が送ったファイルではないか、もう消した");
     this.#sentFiles.delete(id);
     this.#files.remove(hash);
     const [, seq, to] = id.split("/");
-    const content = { type: REMOVE_TYPE, typeVersion: 1, format: Format.Json, body: utf8(JSON.stringify({ seq: Number(seq) })) };
+    const content = toJson(REMOVE_TYPE, { seq: Number(seq) });
     if (to) return void (await this.#delivery.sendTo(to, content));
     await this.#delivery.send(content);
     this.#delivery.forget(this.nodeId, Number(seq));
@@ -497,9 +340,9 @@ export class Room {
         return voice.state.full;
       },
       request: async ({ track, scope = "all" } = {}) => {
-        if (this.#left) throw new VeinError("left", "ルームを離れた後");
+        this.#checkJoined();
         await voice.request(track, scope === "near");
-        if (this.#left) throw new VeinError("left", "ルームを離れた後");
+        this.#checkJoined();
       },
       release: () => voice.release(),
     };
@@ -542,9 +385,41 @@ export class Room {
     // Ed25519 を使えない古いブラウザでは、証明なしで入る。
     const proof = person === undefined ? undefined : await provePerson(person, keys.roomId, me.nodeId).catch(() => undefined);
     this.#person = proof?.key;
-    const delivery = new Delivery({
+    this.#delivery = this.#createDelivery(me);
+    this.#files = this.#createFiles();
+    this.#voice = this.#createVoice(me);
+    const types = [FILE_TYPE, REMOVE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
+    this.#introduce = () =>
+      this.#delivery.setProfile(toJson("vein.profile", {
+        name: this.#myName,
+        app: profile.app,
+        types,
+        person: proof,
+        icon: this.#myIcon && toBase64Url(this.#myIcon),
+        ...(invite.kind === "private" && { room: this.#roomName }),
+      }));
+    await this.#introduce();
+    this.#mesh = await Mesh.join({
+      supernode: invite.supernode,
+      identity: me,
+      room: keys,
+      publicName: invite.kind === "public" ? invite.roomName : undefined,
+      list,
+      relayOnly: relayOnly ?? false,
+      forward: forward ?? !isMobile(),
+      ...this.#meshEvents(),
+    });
+    this.#ticker = setInterval(() => {
+      this.#delivery.tick();
+      this.#files.tick();
+      this.#voice.tick();
+    }, TICK);
+  }
+
+  #createDelivery(me: Identity): Delivery {
+    return new Delivery({
       me,
-      roomId: keys.roomId,
+      roomId: this.#roomId,
       events: {
         onMessage: (from, envelope, direct) => this.#receiveMessage(from, envelope, direct),
         onValue: (from, content) => {
@@ -566,78 +441,64 @@ export class Room {
         },
       },
     });
-    this.#delivery = delivery;
-    const files = new Files({
+  }
+
+  #createFiles(): Files {
+    /** まだ直接繋がっていない参加者。 */
+    const unlinked = () => [...this.#entries.keys()].filter((id) => !this.#mesh.isOpen(id));
+    return new Files({
       isMember: (nodeId) => this.#entries.has(nodeId),
-      onViolation: (neighbor) => delivery.countViolation(neighbor),
-      hasOthers: () => [...this.#entries.keys()].some((id) => !this.#mesh.isOpen(id)),
+      onViolation: (neighbor) => this.#delivery.countViolation(neighbor),
+      hasOthers: () => unlinked().length > 0,
       onStuck: (sender) => {
-        const others = [...this.#entries.keys()].filter((id) => !this.#mesh.isOpen(id));
+        const others = unlinked();
         const next = others.includes(sender) ? sender : others[Math.floor(Math.random() * others.length)];
         if (next) this.#mesh.need(next);
       },
     });
-    this.#files = files;
-    this.#voice = new Voice(me.nodeId, {
+  }
+
+  #createVoice(me: Identity): Voice {
+    return new Voice(me.nodeId, {
       onMic: (state) => this.#emit("mic", state),
       onChange: () => this.#updateSpeakers(),
       setTrack: (track, to) => this.#mesh?.setMic(track, to),
       requestMic: (on) => this.#mesh.requestMic(on),
-      openRelay: () => new RelayVoice(me, keys.roomId, (neighbor) => delivery.countViolation(neighbor)),
+      openRelay: () => new RelayVoice(me, this.#roomId, (neighbor) => this.#delivery.countViolation(neighbor)),
     });
-    const types = [FILE_TYPE, REMOVE_TYPE, ...this.#types.keys()].slice(0, MAX_LISTED_TYPES);
-    this.#introduce = () =>
-      delivery.setProfile({
-        type: "vein.profile",
-        typeVersion: 1,
-        format: Format.Json,
-        body: utf8(JSON.stringify({ name: this.#myName, app: profile.app, types, person: proof, icon: this.#myIcon && toBase64Url(this.#myIcon), ...(invite.kind === "private" && { room: this.#roomName }) })),
-      });
-    await this.#introduce();
-    this.#mesh = await Mesh.join({
-      supernode: invite.supernode,
-      identity: me,
-      room: keys,
-      publicName: invite.kind === "public" ? invite.roomName : undefined,
-      list,
-      relayOnly: relayOnly ?? false,
-      forward: forward ?? !isMobile(),
+  }
+
+  /** 参加者と接続の変化を、配送・ファイル・音声に伝える。 */
+  #meshEvents(): MeshEvents {
+    const [delivery, files, voice] = [this.#delivery, this.#files, this.#voice];
+    return {
       onMode: (mode) => {
         delivery.relay = mode.forward;
         delivery.relayPeers = mode.peers;
-        this.#voice.setMode(mode);
+        voice.setMode(mode);
       },
-      onSpeakers: (speakers, waiting, limit) => this.#voice.setSpeakers(speakers, waiting, limit),
-      onMicExpired: () => this.#voice.release(),
+      onSpeakers: (speakers, waiting, limit) => voice.setSpeakers(speakers, waiting, limit),
+      onMicExpired: () => voice.release(),
       onMemberJoin: (peer, older) => {
         delivery.addMember(peer, older);
-        this.#voice.addPeer(peer);
+        voice.addPeer(peer);
         const { nodeId } = peer;
-        this.#entries.set(nodeId, {
-          member: { nodeId, name: "", app: "", types: [] },
-          announced: false,
-          waiting: [],
-          timer: undefined,
-        });
+        this.#entries.set(nodeId, { member: unnamed(nodeId), announced: false, waiting: [], timer: undefined });
         this.#waitForProfile(nodeId, Date.now() + MAX_PROFILE_WAIT);
       },
       onMemberLeave: (nodeId) => {
         delivery.removeMember(nodeId);
-        this.#voice.removePeer(nodeId);
+        voice.removePeer(nodeId);
         const entry = this.#entries.get(nodeId);
         this.#entries.delete(nodeId);
         clearTimeout(entry?.timer);
         if (entry?.announced) this.#emit("member-leave", entry.member);
       },
       onLinkOpen: (nodeId, link) => {
-        delivery.linkOpened(nodeId, link);
-        files.linkOpened(nodeId, link);
-        this.#voice.linkOpened(nodeId, link);
+        for (const part of [delivery, files, voice]) part.linkOpened(nodeId, link);
       },
       onLinkLost: (nodeId) => {
-        delivery.linkLost(nodeId);
-        files.linkLost(nodeId);
-        this.#voice.linkLost(nodeId);
+        for (const part of [delivery, files, voice]) part.linkLost(nodeId);
       },
       onBulkReady: (nodeId) => files.flush(nodeId),
       onData: (from, channel, data) => {
@@ -656,12 +517,7 @@ export class Room {
         this.#stop();
         this.#emit("closed", { reason });
       },
-    });
-    this.#ticker = setInterval(() => {
-      delivery.tick();
-      files.tick();
-      this.#voice.tick();
-    }, TICK);
+    };
   }
 
   #stop(): void {
@@ -679,7 +535,7 @@ export class Room {
   }
 
   #encode(type: string, data: unknown): Content {
-    if (this.#left) throw new VeinError("left", "ルームを離れた後");
+    this.#checkJoined();
     const definition = this.#types.get(type);
     if (!definition) throw new VeinError("invalid-data", `定義していない種類: ${type}`);
     const binary = data instanceof Uint8Array;
@@ -706,7 +562,7 @@ export class Room {
 
   /** ブロックした人の分も消す。消せるのは、その人が送ったものだけ。 */
   #receiveRemoval(from: string, envelope: Envelope, direct: boolean): void {
-    const { seq } = (decode(envelope) ?? {}) as { seq?: number };
+    const { seq } = (readJson(envelope) ?? {}) as { seq?: number };
     if (!Number.isInteger(seq) || seq! < 1 || seq! >= envelope.seq) return;
     if (!direct) this.#delivery.forget(from, seq!);
     const id = publicId(from, seq!, direct ? this.nodeId : undefined);
@@ -724,9 +580,8 @@ export class Room {
     if (envelope.type === REMOVE_TYPE) return this.#receiveRemoval(nodeId, envelope, false);
     if (this.#blocked.has(nodeId)) return;
     const entry = this.#entries.get(nodeId);
-    const member = entry?.announced
-      ? entry.member
-      : { nodeId, name: "", app: "", types: [], ...(profile && { ...readProfile(profile), icon: this.#readIcon(profile) }) };
+    const known = profile && readProfile(profile);
+    const member = entry?.announced ? entry.member : { ...unnamed(nodeId), ...(known && this.#shownProfile(known)) };
     this.#showMessage(publicId(nodeId, envelope.seq), member, envelope, { ...arrival, direct: false });
   }
 
@@ -739,7 +594,7 @@ export class Room {
     const { type, typeVersion: version } = content;
     const definition = this.#types.get(type);
     if (!definition) return this.#emit("unknown", { from, type, version });
-    const data = decode(content);
+    const data = readJson(content);
     let valid = false;
     try {
       valid = data !== undefined && definition.check(data, version);
@@ -750,13 +605,13 @@ export class Room {
   }
 
   #showFile(id: string, from: Member, content: Content, { at, past, direct }: Arrival & { direct: boolean }): void {
-    const manifest = readManifest(decode(content));
+    const manifest = readManifest(readJson(content));
     if (!manifest || this.#removedFiles.has(id)) return;
     const { name, mime, size, preview } = manifest;
     const isImage = IMAGE_TYPES.has(mime);
     const fetch = async (onProgress?: (ratio: number) => void, onlySender?: boolean) => {
       const hash = await fileId(content.body);
-      if (this.#left) throw new VeinError("left", "ルームを離れた後");
+      this.#checkJoined();
       if (this.#removedFiles.has(id)) throw new VeinError("file-removed", "送った人がファイルを消した");
       this.#fetchedFiles.set(id, hash);
       const report = (ratio: number) => this.#guard("onProgress", () => onProgress?.(ratio));
@@ -787,32 +642,33 @@ export class Room {
     const entry = this.#entries.get(nodeId);
     const profile = readProfile(content);
     if (!entry || !profile) return;
-    entry.latest = content;
-    const { person: proof } = decode(content) as { person?: unknown };
+    entry.latest = profile;
     // 一度確かめたら、途中で別の人にはならない。
-    if (proof !== undefined && !entry.member.person) {
-      const person = await readPerson(proof, this.#roomId, nodeId);
+    if (profile.person !== undefined && !entry.member.person) {
+      const person = await readPerson(profile.person, this.#roomId, nodeId);
       // 確かめている間に、次の紹介が届いたか、去った。
-      if (entry.latest !== content || this.#entries.get(nodeId) !== entry) return;
+      if (entry.latest !== profile || this.#entries.get(nodeId) !== entry) return;
       if (person) entry.member.person = person;
     }
-    const roomName = this.kind === "private" ? readRoomName(content) : undefined;
-    if (roomName && this.#updateRoomName(roomName)) {
+    if (this.kind === "private" && profile.room && this.#updateRoomName(profile.room)) {
       // 決めた人が去っても残るように、自分の紹介にも載せる。続けて変わっても、送るのは 1 回にする。
       clearTimeout(this.#roomNameTimer);
       this.#roomNameTimer = setTimeout(() => void this.#introduce(), ROOM_NAME_DELAY * (1 + Math.random() * 2));
     }
     const { name: oldName, icon: oldIcon } = entry.member;
-    const icon = this.#readIcon(content);
-    Object.assign(entry.member, profile, { icon });
+    const { name, icon } = Object.assign(entry.member, this.#shownProfile(profile));
     if (!entry.announced) return this.#announce(nodeId);
-    if (profile.name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
+    if (name !== oldName) this.#emit("member-rename", { member: entry.member, oldName });
     if (icon !== oldIcon) this.#emit("member-icon", entry.member);
   }
 
+  /** 紹介のうち、アプリに見せるもの。 */
+  #shownProfile({ name, app, types, icon }: Introduction): Omit<Member, "nodeId" | "person"> & { icon: Blob | undefined } {
+    return { name, app, types, icon: this.#readIcon(icon) };
+  }
+
   /** 紹介に載っているアイコン。ないか、正しくなければ undefined。 */
-  #readIcon(content: Content): Blob | undefined {
-    const { icon } = (decode(content) ?? {}) as { icon?: unknown };
+  #readIcon(icon: unknown): Blob | undefined {
     const bytes = readIcon(icon);
     if (!bytes) return undefined;
     const known = this.#icons.get(icon as string);
@@ -904,6 +760,11 @@ function publicId(sender: string, seq: number, to?: string): string {
   return [sender, seq, ...(to === undefined ? [] : [to])].join("/");
 }
 
+/** 紹介が届く前の参加者。 */
+function unnamed(nodeId: string): Member {
+  return { nodeId, name: "", app: "", types: [] };
+}
+
 function checkName(name: string): string {
   const result = normalizeName(name);
   if (result === null) throw new VeinError("invalid-data", "名前は 1〜64 文字で、制御文字などを含まない");
@@ -929,34 +790,4 @@ function isMobile(): boolean {
 
 function enable(stream: MediaStream, enabled: boolean): void {
   for (const track of stream.getTracks()) track.enabled = enabled;
-}
-
-/** 形が正しくなければ undefined。 */
-function readProfile(content: Content): Omit<Member, "nodeId" | "person" | "icon"> | undefined {
-  const data = decode(content) as Record<string, unknown> | null | undefined;
-  if (typeof data !== "object" || data === null) return undefined;
-  const { name, app, types } = data;
-  if (typeof name !== "string" || !isDisplayName(name)) return undefined;
-  if (typeof app !== "string" || !isTypeName(app)) return undefined;
-  if (!Array.isArray(types) || types.length > MAX_LISTED_TYPES) return undefined;
-  if (!types.every((t) => typeof t === "string" && isTypeName(t))) return undefined;
-  return { name, app, types };
-}
-
-/** 紹介に載っているルーム名。前の版の相手にはない。 */
-function readRoomName(content: Content): RoomName | undefined {
-  const { name, n } = (decode(content) as { room?: Partial<RoomName> | null }).room ?? {};
-  if (typeof name !== "string" || !isDisplayName(name)) return undefined;
-  if (!Number.isInteger(n) || n! < 0 || n! > MAX_ROOM_NAME_COUNT) return undefined;
-  return { name, n: n! };
-}
-
-/** 正しい JSON でなければ undefined。 */
-function decode({ format, body }: Content): unknown {
-  if (format === Format.Binary) return body;
-  try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
-  } catch {
-    return undefined;
-  }
 }
