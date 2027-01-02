@@ -6,6 +6,7 @@ import { place } from "./matrix.ts";
 import type { Shape } from "./draw.ts";
 import type { Scene } from "./life.ts";
 import type { Vec } from "./matrix.ts";
+import { CERULEAN, SKY, mix } from "./palette.ts";
 
 /** 歩ける範囲の半径。位置の検査にも使うので、どの地形でも同じにする。 */
 export const RADIUS = 58;
@@ -56,9 +57,9 @@ export class Land {
   things?: (time: number) => Thing[];
   /** 動くものの通り道か。ここには、木や箱を置かない。 */
   keepOff?: (x: number, z: number, margin: number) => boolean;
-  sky: Vec = [0.72, 0.87, 0.93];
+  sky: Vec = SKY;
   /** 歩ける範囲の外の色。 */
-  sea: Vec = [0.35, 0.68, 0.74];
+  sea = mix(CERULEAN, SKY, 0.4);
   gravity = 20;
   #seed: number;
 

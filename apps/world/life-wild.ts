@@ -7,15 +7,13 @@ import { facing, fract, glide, hash, lerp, lerpVec, model, smooth, stick } from 
 import type { Scene } from "./life.ts";
 import { multiply, place } from "./matrix.ts";
 import type { Vec } from "./matrix.ts";
+import { BISCUIT, BLACK, CERULEAN, CLOUD, LEMON, MILK, OCHRE, ORANGE, PINK, SAP, SKY, UMBER, VERMILION, WISTERIA, mix } from "./palette.ts";
 
-const INK: Vec = [0.16, 0.14, 0.16];
-const WHITE: Vec = [0.97, 0.96, 0.93];
-const GOLD: Vec = [0.95, 0.74, 0.3];
-const WOOD: Vec = [0.55, 0.38, 0.25];
+const GOLD = mix(LEMON, OCHRE, 0.4);
 
 // ---- 森 ----
 
-const PETALS: Vec[] = [[0.95, 0.5, 0.5], [0.98, 0.82, 0.4], [0.97, 0.95, 0.92], [0.72, 0.6, 0.88]];
+const PETALS: Vec[] = [PINK, LEMON, MILK, WISTERIA];
 /** 花を植えて、咲いている所を返す。 */
 function plantFlowers(land: Land): Vec[] {
   const flowers: Vec[] = [];
@@ -24,7 +22,7 @@ function plantFlowers(land: Land): Vec[] {
     const far = 10 + hash(i * 3) * 4.5;
     const [x, z, high] = [Math.sin(angle) * far, Math.cos(angle) * far, 0.4 + hash(i * 7) * 0.3];
     if (!land.isFree(x, z, 0.4)) continue;
-    land.put("tube", [x, high / 2, z], [0.06, high, 0.06], [0.3, 0.55, 0.28]);
+    land.put("tube", [x, high / 2, z], [0.06, high, 0.06], SAP);
     land.put("ball", [x, high, z], [0.4, 0.16, 0.4], PETALS[Math.floor(i / 2) % PETALS.length]!);
     land.put("ball", [x, high + 0.06, z], [0.15, 0.12, 0.15], GOLD);
     flowers.push([x, high + 0.2, z]);
@@ -42,7 +40,7 @@ function drawButterfly(parts: Parts, flowers: Vec[], time: number, i: number): v
   const [x, y, z] = lerpVec(from, to, go);
   const at: Vec = [x + Math.sin(time * 2.3 + i) * 0.7 * flying, y + flying * (1.3 + Math.sin(time * 5 + i) * 0.35), z + Math.cos(time * 1.9 + i) * 0.7 * flying];
   const base = place(at, [1.5, 1.5, 1.5], facing(to[0] - from[0], to[2] - from[2] || 0.01), 0.25);
-  parts.add("ball", multiply(base, place([0, 0, 0], [0.05, 0.05, 0.24])), INK);
+  parts.add("ball", multiply(base, place([0, 0, 0], [0.05, 0.05, 0.24])), BLACK);
   const flap = flying > 0.02 ? Math.sin(time * 16 + i) * 0.95 + 0.2 : 0.75 + Math.sin(time * 2.2 + i) * 0.5;
   const paint = PETALS[(i + 1) % PETALS.length]!;
   for (const side of [-1, 1]) {
@@ -55,17 +53,17 @@ function drawButterfly(parts: Parts, flowers: Vec[], time: number, i: number): v
 /** 前は z の負の向き。pitch が正なら上を向く。 */
 function drawSquirrel(parts: Parts, at: Vec, yaw: number, pitch: number, time: number): void {
   const put = model(parts, place(at, [1.6, 1.6, 1.6], yaw, pitch));
-  const fur: Vec = [0.72, 0.43, 0.24];
+  const fur = mix(UMBER, ORANGE, 0.35);
   put("ball", [0, 0.14, 0], [0.22, 0.22, 0.36], fur);
-  put("ball", [0, 0.1, -0.02], [0.15, 0.16, 0.32], WHITE);
+  put("ball", [0, 0.1, -0.02], [0.15, 0.16, 0.32], MILK);
   put("ball", [0, 0.25, -0.2], [0.2, 0.19, 0.2], fur);
   for (const side of [-1, 1]) {
     put("cone", [side * 0.06, 0.37, -0.18], [0.06, 0.12, 0.05], fur);
-    put("ball", [side * 0.07, 0.28, -0.275], [0.035, 0.045, 0.03], INK);
+    put("ball", [side * 0.07, 0.28, -0.275], [0.035, 0.045, 0.03], BLACK);
   }
   const sway = Math.sin(time * 6) * 0.05;
-  put("ball", [sway, 0.24, 0.24], [0.2, 0.4, 0.2], [0.82, 0.53, 0.3], { pitch: 0.3 });
-  put("ball", [sway, 0.42, 0.33], [0.18, 0.2, 0.2], [0.9, 0.66, 0.42]);
+  put("ball", [sway, 0.24, 0.24], [0.2, 0.4, 0.2], mix(OCHRE, ORANGE, 0.4), { pitch: 0.3 });
+  put("ball", [sway, 0.42, 0.33], [0.18, 0.2, 0.2], BISCUIT);
 }
 
 /** 木の根元。size は幹の半径。 */
@@ -146,23 +144,22 @@ function sledRun(time: number): { z: number; climbing: boolean } {
 function drawSled(parts: Parts, time: number): void {
   const { z, climbing } = sledRun(time);
   const y = slope(z) + 0.1;
-  const red: Vec = [0.82, 0.28, 0.25];
   const base = place([SLED.x, y, z], [1, 1, 1], Math.PI, Math.atan2(slope(z + 0.5) - slope(z - 0.5), 1));
   const put = model(parts, base);
   for (const side of [-0.42, 0.42]) {
     put("box", [side, 0.08, 0.1], [0.1, 0.1, 2], GOLD);
     put("box", [side, 0.28, -1], [0.1, 0.5, 0.1], GOLD, { pitch: -0.4 });
-    for (const at of [-0.5, 0.6]) put("box", [side, 0.22, at], [0.1, 0.24, 0.1], WOOD);
+    for (const at of [-0.5, 0.6]) put("box", [side, 0.22, at], [0.1, 0.24, 0.1], UMBER);
   }
-  put("box", [0, 0.38, 0.05], [1, 0.12, 1.8], red);
-  put("box", [0, 0.68, 0.9], [1, 0.6, 0.12], red);
-  put("box", [0, 0.48, -0.1], [0.8, 0.1, 1.2], WHITE);
+  put("box", [0, 0.38, 0.05], [1, 0.12, 1.8], VERMILION);
+  put("box", [0, 0.68, 0.9], [1, 0.6, 0.12], VERMILION);
+  put("box", [0, 0.48, -0.1], [0.8, 0.1, 1.2], MILK);
   // 頂上の柱から、綱で引き上げる。
-  if (climbing) stick(parts, "tube", [SLED.x, slope(SLED.hill) + 1.1, SLED.hill], [SLED.x, y + 0.5, z - 0.9], 0.05, INK);
+  if (climbing) stick(parts, "tube", [SLED.x, slope(SLED.hill) + 1.1, SLED.hill], [SLED.x, y + 0.5, z - 0.9], 0.05, BLACK);
   else if (z > SLED.top + 1 && z < SLED.end - 0.5) {
     for (let i = 0; i < 6; i++) {
       const f = fract(time * 2.2 + i / 6);
-      parts.add("ball", place([SLED.x + (i % 2 ? 1 : -1) * (0.4 + f * 0.7), y + Math.sin(f * Math.PI) * 0.6, z - 0.7 - f * 1.6], [0.3 * (1 - f), 0.3 * (1 - f), 0.3 * (1 - f)]), WHITE, 0.6);
+      parts.add("ball", place([SLED.x + (i % 2 ? 1 : -1) * (0.4 + f * 0.7), y + Math.sin(f * Math.PI) * 0.6, z - 0.7 - f * 1.6], [0.3 * (1 - f), 0.3 * (1 - f), 0.3 * (1 - f)]), MILK, 0.6);
     }
   }
 }
@@ -178,7 +175,7 @@ function drawSnowfall(parts: Parts, { time, eye }: Scene): void {
     ];
     if (at[1] < 0 || Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) < 2) continue;
     const size = 0.06 + hash(i + 700) * 0.05;
-    parts.add("box", place(at, [size, size, size], i, time + i), WHITE, 0.9);
+    parts.add("box", place(at, [size, size, size], i, time + i), MILK, 0.9);
   }
 }
 
@@ -186,7 +183,7 @@ function drawSnowfall(parts: Parts, { time, eye }: Scene): void {
 export function startSnow(land: Land): void {
   land.keepOff = (x, z, margin) => Math.abs(x - SLED.x) < 0.9 + margin && z > SLED.hill - 1 - margin && z < SLED.end + 1.5 + margin;
   const top = slope(SLED.hill);
-  land.put("tube", [SLED.x, top + 0.6, SLED.hill], [0.16, 1.2, 0.16], WOOD);
+  land.put("tube", [SLED.x, top + 0.6, SLED.hill], [0.16, 1.2, 0.16], UMBER);
   land.put("ball", [SLED.x, top + 1.25, SLED.hill], [0.35, 0.35, 0.35], GOLD);
   land.solids.push({ x: SLED.x, z: SLED.hill, size: 0.1, top: top + 1.2 });
   land.places.push(["そり場", SLED.x, SLED.end + 1]);
@@ -213,32 +210,32 @@ function drawCamel(parts: Parts, time: number, n: number): void {
   const step = time * 2.4 + n * 1.3;
   const base = place([x, TRAIL.y + Math.abs(Math.sin(step)) * 0.05, z], [1.1, 1.1, 1.1], yaw);
   const put = model(parts, base);
-  const fur: Vec = [0.8, 0.6, 0.38];
-  const cloth = ([[0.78, 0.28, 0.25], [0.25, 0.52, 0.58], [0.9, 0.66, 0.28], [0.5, 0.4, 0.62]] as Vec[])[n]!;
+  const fur = mix(OCHRE, BISCUIT, 0.4);
+  const cloth = ([VERMILION, CERULEAN, LEMON, WISTERIA] as Vec[])[n]!;
   put("ball", [0, 1.75, 0], [0.95, 0.95, 1.9], fur);
   for (const at of [-0.38, 0.42]) put("ball", [0, 2.25, at], [0.55, 0.8, 0.6], fur);
   put("ball", [0, 1.84, 0.02], [1.04, 0.9, 1], cloth);
   for (const side of [-1, 1]) {
-    put("box", [side * 0.58, 1.65, 0.05], [0.28, 0.5, 0.7], WOOD);
+    put("box", [side * 0.58, 1.65, 0.05], [0.28, 0.5, 0.7], UMBER);
     for (const at of [-0.58, 0.6]) {
       const leg = multiply(base, place([side * 0.28, 1.5, at], [1, 1, 1], 0, Math.sin(step + (side * at > 0 ? 0 : Math.PI)) * 0.32));
       parts.add("tube", multiply(leg, place([0, -0.72, 0], [0.2, 1.45, 0.2])), fur);
-      parts.add("ball", multiply(leg, place([0, -1.42, -0.04], [0.28, 0.16, 0.34])), WOOD);
+      parts.add("ball", multiply(leg, place([0, -1.42, -0.04], [0.28, 0.16, 0.34])), UMBER);
     }
   }
   const nod = Math.sin(step) * 0.05;
   put("ball", [0, 2.08, -1.13], [0.34, 1.25, 0.36], fur, { pitch: -0.55 });
   put("ball", [0, 2.62 + nod, -1.55], [0.4, 0.4, 0.68], fur);
-  put("ball", [0, 2.54 + nod, -1.82], [0.3, 0.26, 0.28], [0.9, 0.75, 0.55]);
+  put("ball", [0, 2.54 + nod, -1.82], [0.3, 0.26, 0.28], BISCUIT);
   for (const side of [-1, 1]) {
     put("ball", [side * 0.17, 2.86 + nod, -1.38], [0.1, 0.17, 0.08], fur);
-    put("ball", [side * 0.185, 2.7 + nod, -1.62], [0.05, 0.08, 0.08], INK);
+    put("ball", [side * 0.185, 2.7 + nod, -1.62], [0.05, 0.08, 0.08], BLACK);
   }
   put("ball", [0, 1.55, 0.98], [0.1, 0.7, 0.1], fur, { pitch: 0.2 });
   // 前のらくだと、綱でつなぐ。
   if (n === 0) return;
   const [back, front] = [camelAt(time, n - 0.45), camelAt(time, n - 0.76)];
-  stick(parts, "tube", [back.x, 2.55, back.z], [front.x, 1.95, front.z], 0.05, INK);
+  stick(parts, "tube", [back.x, 2.55, back.z], [front.x, 1.95, front.z], 0.05, BLACK);
 }
 
 interface Lane { x: number; z: number; dx: number; dz: number; half: number }
@@ -269,7 +266,7 @@ function drawTumbleweed(parts: Parts, { x, z, dx, dz, half }: Lane, time: number
     const [x, y, z] = [Math.cos(turn) * wide, up * 0.55, Math.sin(turn) * wide];
     return [0, 1, 2].map((r) => base[r]! * x + base[4 + r]! * y + base[8 + r]! * z + base[12 + r]!) as unknown as Vec;
   };
-  for (let n = 0; n < 44; n++) stick(parts, "tube", tip(n * 2), tip(n * 2 + 1), 0.05 * size, n % 2 ? [0.78, 0.6, 0.34] : [0.62, 0.45, 0.25]);
+  for (let n = 0; n < 44; n++) stick(parts, "tube", tip(n * 2), tip(n * 2 + 1), 0.05 * size, n % 2 ? OCHRE : mix(OCHRE, UMBER, 0.5));
 }
 
 /** サボテンなどを置く前に呼ぶ。 */
@@ -298,25 +295,24 @@ function roverAt(time: number): { x: number; z: number; yaw: number; resting: nu
 }
 function drawRover(parts: Parts, time: number): void {
   const { x, z, yaw, resting } = roverAt(time);
-  const metal: Vec = [0.9, 0.91, 0.94];
-  const gold: Vec = [0.87, 0.68, 0.32];
+  const metal = mix(MILK, CLOUD, 0.2);
   const base = place([x, 0, z], [1, 1, 1], yaw);
   const put = model(parts, base);
-  put("box", [0, 0.85, 0], [1.7, 0.35, 3], gold);
+  put("box", [0, 0.85, 0], [1.7, 0.35, 3], OCHRE);
   put("box", [0, 1.3, -0.9], [1.2, 0.8, 0.5], metal);
-  for (const side of [-0.35, 0.35]) put("ball", [side, 1.4, -1.16], [0.26, 0.26, 0.1], [0.4, 0.8, 0.95], { glow: 0.9 });
+  for (const side of [-0.35, 0.35]) put("ball", [side, 1.4, -1.16], [0.26, 0.26, 0.1], SKY, { glow: 0.9 });
   for (const at of [-1.1, 0, 1.1]) for (const side of [-1, 1]) {
-    put("ball", [side, 0.42, at], [0.42, 0.84, 0.84], [0.3, 0.31, 0.35]);
+    put("ball", [side, 0.42, at], [0.42, 0.84, 0.84], mix(CLOUD, BLACK, 0.8));
     put("ball", [side * 1.14, 0.42, at], [0.16, 0.34, 0.34], metal);
   }
   put("tube", [0, 1.9, 1.05], [0.1, 1.9, 0.1], metal);
   const dish = multiply(base, place([0, 2.9, 1.05], [1, 1, 1], Math.sin(time * 0.6) * 1.2, 0.5));
   parts.add("ball", multiply(dish, place([0, 0, 0], [1.1, 1.1, 0.26])), metal);
-  parts.add("ball", multiply(dish, place([0, 0, -0.25], [0.16, 0.16, 0.16])), [0.9, 0.35, 0.3], 0.5);
+  parts.add("ball", multiply(dish, place([0, 0, -0.25], [0.16, 0.16, 0.16])), VERMILION, 0.5);
   // 止まっている間は、腕を伸ばして地面を調べる。
   const arm = multiply(base, place([0.6, 1, -1.5], [1, 1, 1], 0, lerp(0.9, -0.75, resting)));
   parts.add("box", multiply(arm, place([0, 0, -0.55], [0.12, 0.12, 1.1])), metal);
-  parts.add("ball", multiply(arm, place([0, 0, -1.15], [0.26, 0.26, 0.26])), gold, resting > 0.9 && time % 1 < 0.5 ? 0.9 : 0);
+  parts.add("ball", multiply(arm, place([0, 0, -1.15], [0.26, 0.26, 0.26])), OCHRE, resting > 0.9 && time % 1 < 0.5 ? 0.9 : 0);
 }
 
 /** 数秒ごとに、空のどこかを 1 つ流れる。 */

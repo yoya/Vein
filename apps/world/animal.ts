@@ -4,6 +4,7 @@ import type { ANIMALS } from "../common/avatar.ts";
 import { multiply, place } from "./matrix.ts";
 import type { Parts, Shape } from "./draw.ts";
 import type { Matrix, Vec } from "./matrix.ts";
+import { BISCUIT, BLACK, CLOUD, LEAF, LEMON, MILK, OCHRE, ORANGE, PINK, SKY, UMBER, VERMILION, VIRIDIAN, mix } from "./palette.ts";
 
 interface Look {
   fur: Vec;
@@ -16,24 +17,15 @@ interface Look {
   ears: "pointed" | "round" | "long" | "floppy" | "none";
   tail: "thin" | "puff" | "bushy" | "none";
 }
-const WHITE: Vec = [0.97, 0.95, 0.92];
-const GINGER: Vec = [0.92, 0.52, 0.19];
-const CHARCOAL: Vec = [0.24, 0.22, 0.24];
-const PINK: Vec = [0.96, 0.66, 0.68];
-const ORANGE: Vec = [0.97, 0.62, 0.2];
-const BEAK: Vec = [0.95, 0.42, 0.22];
-const CREST: Vec = [0.98, 0.8, 0.25];
-const EYE: Vec = [0.13, 0.09, 0.1];
-const BROWN: Vec = [0.5, 0.3, 0.2];
 
 const LOOKS: Record<keyof typeof ANIMALS, Look> = {
-  cat: { fur: WHITE, pale: WHITE, iris: [0.3, 0.55, 0.4], ears: "pointed", tail: "thin" },
-  dog: { fur: [0.87, 0.7, 0.5], pale: WHITE, limbs: [0.6, 0.42, 0.28], ears: "floppy", tail: "thin" },
-  rabbit: { fur: [0.96, 0.93, 0.9], pale: WHITE, iris: [0.68, 0.28, 0.36], ears: "long", tail: "puff" },
-  panda: { fur: [0.64, 0.7, 0.76], pale: WHITE, ears: "round", tail: "none" },
-  fox: { fur: [0.93, 0.55, 0.25], pale: WHITE, limbs: [0.4, 0.26, 0.2], ears: "pointed", tail: "bushy" },
-  penguin: { fur: [0.2, 0.23, 0.32], pale: WHITE, iris: [0.72, 0.27, 0.2], ears: "none", tail: "none" },
-  frog: { fur: [0.52, 0.78, 0.38], pale: [0.85, 0.93, 0.66], ears: "none", tail: "none" },
+  cat: { fur: MILK, pale: MILK, iris: VIRIDIAN, ears: "pointed", tail: "thin" },
+  dog: { fur: mix(OCHRE, BISCUIT, 0.5), pale: MILK, limbs: UMBER, ears: "floppy", tail: "thin" },
+  rabbit: { fur: MILK, pale: MILK, ears: "long", tail: "puff" },
+  panda: { fur: mix(CLOUD, SKY, 0.35), pale: MILK, ears: "round", tail: "none" },
+  fox: { fur: ORANGE, pale: MILK, limbs: UMBER, ears: "pointed", tail: "bushy" },
+  penguin: { fur: BLACK, pale: MILK, ears: "none", tail: "none" },
+  frog: { fur: LEAF, pale: mix(LEAF, MILK, 0.55), ears: "none", tail: "none" },
 };
 /** 日陰でも顔が暗く沈まないようにする明るさ。 */
 const SOFT = 0.3;
@@ -58,7 +50,7 @@ export interface Motion {
 
 /** 足元が原点の body に、動物を 1 匹置く。 */
 export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swing, raise, loud, time, fine }: Motion): void {
-  const { fur, pale, limbs = fur, iris = BROWN, ears, tail } = LOOKS[id as keyof typeof LOOKS];
+  const { fur, pale, limbs = fur, iris = UMBER, ears, tail } = LOOKS[id as keyof typeof LOOKS];
   const add = (shape: Shape, at: Vec, size: Vec, paint: Vec, parent = body, pitch = 0, roll = 0, glow = SOFT) =>
     parts.add(shape, multiply(parent, place(at, size, 0, pitch, roll)), paint, glow);
   const joint = (at: Vec, yaw: number, pitch: number, roll = 0) => multiply(body, place(at, [1, 1, 1], yaw, pitch, roll));
@@ -101,41 +93,41 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
     const eye = face([side * eyeX, eyeY, cat ? eyeZ - 0.014 : eyeZ], -side * eyeYaw);
     // 犬の片目のまわりの模様。
     if (id === "dog" && side === 1) add("ball", [0, 0.02, 0.015], [0.3, 0.34, 0.06], limbs, eye);
-    add("ball", [0, 0, 0], [0.138, 0.19 * blink, 0.05], EYE, eye);
+    add("ball", [0, 0, 0], [0.138, 0.19 * blink, 0.05], BLACK, eye);
     if (!fine) continue;
     if (blink === 1) {
       add("ball", [0, -0.036, -0.013], [0.098, 0.085, 0.034], iris, eye, 0, 0, 0.7);
-      add("ball", [0.02, 0.038, -0.019], [0.055, 0.066, 0.034], [1, 1, 1], eye, 0, 0, 1);
-      add("ball", [-0.025, -0.044, -0.022], [0.026, 0.03, 0.026], [1, 1, 1], eye, 0, 0, 1);
+      add("ball", [0.02, 0.038, -0.019], [0.055, 0.066, 0.034], MILK, eye, 0, 0, 1);
+      add("ball", [-0.025, -0.044, -0.022], [0.026, 0.03, 0.026], MILK, eye, 0, 0, 1);
     }
     // 頬。
     add("ball", [0, 0, 0], [0.13, 0.095, 0.04], PINK, face([side * 0.31, 0.9, penguin ? -0.33 : -0.25], -side * 0.8));
     // 猫のひげ。
-    if (cat) for (const n of [0, 1]) add("tube", [side * 0.37, 0.95 - n * 0.06, -0.27], [0.012, 0.26, 0.012], WHITE, head, 0, Math.PI / 2 + side * (0.12 - n * 0.24));
+    if (cat) for (const n of [0, 1]) add("tube", [side * 0.37, 0.95 - n * 0.06, -0.27], [0.012, 0.26, 0.012], MILK, head, 0, Math.PI / 2 + side * (0.12 - n * 0.24));
   }
   if (cat) {
     // 茶・黒と白の境目が左右の目を通るハチワレ模様。
     for (const side of [-1, 1]) {
-      add("ball", [side * 0.048, 1.12, -0.006], [0.84, 0.75, 0.77], side < 0 ? CHARCOAL : GINGER, head);
+      add("ball", [side * 0.048, 1.12, -0.006], [0.84, 0.75, 0.77], side < 0 ? BLACK : ORANGE, head);
     }
-    add("ball", [0, 1.09, -0.298], [0.29, 0.56, 0.24], WHITE, head, 0.12);
+    add("ball", [0, 1.09, -0.298], [0.29, 0.56, 0.24], MILK, head, 0.12);
   }
   if (cat && fine) {
-    add("ball", [-0.04, 0.37, 0.08], [0.71, 0.68, 0.67], CHARCOAL);
-    add("ball", [0.046, 0.4, 0.075], [0.71, 0.68, 0.67], GINGER);
+    add("ball", [-0.04, 0.37, 0.08], [0.71, 0.68, 0.67], BLACK);
+    add("ball", [0.046, 0.4, 0.075], [0.71, 0.68, 0.67], ORANGE);
   }
   const mouth = 0.02 + loud * 0.14;
   if (penguin) {
     add("ball", [0, 0.9, -0.2], [0.42, 0.32, 0.42], pale, head);
-    add("ball", [0, 0.965, -0.43], [0.18, 0.1, 0.16], BEAK, head, 0.25);
-    if (fine) add("ball", [0, 0.925 - loud * 0.05, -0.42], [0.125, 0.07, 0.11], BEAK, head);
+    add("ball", [0, 0.965, -0.43], [0.18, 0.1, 0.16], VERMILION, head, 0.25);
+    if (fine) add("ball", [0, 0.925 - loud * 0.05, -0.42], [0.125, 0.07, 0.11], VERMILION, head);
     // イワトビペンギンの飾り羽。目の上を頭の丸みに沿って通り、横へ跳ねる。
     for (const side of [-1, 1]) {
       for (const n of [0, 1, 2]) {
         const a = 0.42 + n * 0.3;
-        add("ball", [0, 0, 0], [0.18, 0.05 + n * 0.012, 0.05], CREST, face([side * Math.sin(a) * 0.438, 1.19 + n * 0.022, -Math.cos(a) * 0.382], -side * a), 0, side * 0.1);
+        add("ball", [0, 0, 0], [0.18, 0.05 + n * 0.012, 0.05], LEMON, face([side * Math.sin(a) * 0.438, 1.19 + n * 0.022, -Math.cos(a) * 0.382], -side * a), 0, side * 0.1);
         const up = 0.95 + n * 0.38;
-        add("cone", [side * (0.4 + Math.sin(up) * 0.1), 1.25 + Math.cos(up) * 0.1 - n * 0.02, -0.1 + n * 0.04], [0.085, 0.27 - n * 0.03, 0.075], CREST, head, 0, -side * up);
+        add("cone", [side * (0.4 + Math.sin(up) * 0.1), 1.25 + Math.cos(up) * 0.1 - n * 0.02, -0.1 + n * 0.04], [0.085, 0.27 - n * 0.03, 0.075], LEMON, head, 0, -side * up);
       }
     }
   } else if (frog) {
@@ -145,26 +137,26 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
       for (const x of [-0.16, -0.08, 0, 0.08, 0.16]) {
         const y = 0.94 + x * x * 1.6;
         const z = -0.143 - 0.25 * Math.sqrt(1 - (x / 0.35) ** 2 - ((y - 0.94) / 0.22) ** 2);
-        add("tube", [x, y, z], [0.016, 0.092, 0.016], [0.3, 0.2, 0.15], head, 0, Math.PI / 2 + Math.atan(x * 3.2));
+        add("tube", [x, y, z], [0.016, 0.092, 0.016], UMBER, head, 0, Math.PI / 2 + Math.atan(x * 3.2));
       }
-      if (loud > 0.05) add("ball", [0, 0.92 - loud * 0.02, -0.375], [0.17, mouth, 0.05], [0.75, 0.32, 0.34], head);
+      if (loud > 0.05) add("ball", [0, 0.92 - loud * 0.02, -0.375], [0.17, mouth, 0.05], VERMILION, head);
     }
   } else {
     add("ball", [0, 0.91, -0.34], [0.31, 0.21, 0.2], pale, head);
-    if (koala) add("ball", [0, 1.018, -0.422], [0.144, 0.206, 0.12], [0.2, 0.17, 0.2], head);
-    else add("ball", [0, 0.965, -0.425], [0.085, 0.06, 0.05], cat || id === "rabbit" ? PINK : EYE, head);
+    if (koala) add("ball", [0, 1.018, -0.422], [0.144, 0.206, 0.12], BLACK, head);
+    else add("ball", [0, 0.965, -0.425], [0.085, 0.06, 0.05], cat || id === "rabbit" ? PINK : BLACK, head);
     if (fine) {
       // 口は「ω」の形。話すと、その下が開く。
       for (const side of [-1, 1]) for (const a of [-0.9, 0, 0.9]) {
-        add("tube", [side * 0.032 + Math.sin(a) * 0.032, 0.908 - Math.cos(a) * 0.032, -0.433], [0.013, 0.034, 0.013], EYE, head, 0, Math.PI / 2 + a);
+        add("tube", [side * 0.032 + Math.sin(a) * 0.032, 0.908 - Math.cos(a) * 0.032, -0.433], [0.013, 0.034, 0.013], BLACK, head, 0, Math.PI / 2 + a);
       }
-      if (loud > 0.05) add("ball", [0, 0.868 - loud * 0.02, -0.422], [0.07, mouth, 0.04], [0.75, 0.32, 0.34], head);
+      if (loud > 0.05) add("ball", [0, 0.868 - loud * 0.02, -0.422], [0.07, mouth, 0.04], VERMILION, head);
     }
   }
 
   for (const side of [-1, 1]) {
     if (ears === "pointed") {
-      add("cone", [side * 0.28, 1.5, 0], [0.32, 0.38, 0.2], cat ? (side < 0 ? CHARCOAL : GINGER) : limbs, head, 0, -side * 0.3);
+      add("cone", [side * 0.28, 1.5, 0], [0.32, 0.38, 0.2], cat ? (side < 0 ? BLACK : ORANGE) : limbs, head, 0, -side * 0.3);
       if (fine) add("cone", [side * 0.28, 1.47, -0.05], [0.19, 0.26, 0.14], PINK, head, 0, -side * 0.3);
     } else if (ears === "round") {
       add("ball", [side * 0.413, 1.31, 0.035], [0.41, 0.51, 0.26], fur, head);
@@ -179,10 +171,10 @@ export function drawAnimal(parts: Parts, body: Matrix, id: string, { cloth, swin
 
   // しっぽは、付け根から後ろへ伸ばして、左右に振る。
   const root = joint([0, 0.29, 0.35], Math.sin(time * 4) * 0.35, 0);
-  if (tail === "puff") add("ball", [0, 0, 0.08], [0.22, 0.22, 0.2], WHITE, root);
+  if (tail === "puff") add("ball", [0, 0, 0.08], [0.22, 0.22, 0.2], MILK, root);
   if (tail === "thin") {
-    add("ball", [0, 0.06, 0.16], [0.1, 0.1, 0.36], cat ? GINGER : fur, root, -0.5);
-    add("ball", [0, 0.25, 0.3], [0.1, 0.36, 0.1], cat ? CHARCOAL : fur, root, 0.15);
+    add("ball", [0, 0.06, 0.16], [0.1, 0.1, 0.36], cat ? ORANGE : fur, root, -0.5);
+    add("ball", [0, 0.25, 0.3], [0.1, 0.36, 0.1], cat ? BLACK : fur, root, 0.15);
   }
   if (penguin) add("cone", [0, -0.09, 0.07], [0.22, 0.24, 0.1], fur, root, 1.9);
   if (tail === "bushy") {

@@ -12,6 +12,7 @@ import type { Parts, Shape } from "./draw.ts";
 import type { Vec } from "./matrix.ts";
 import { RADIUS } from "./land.ts";
 import { SIGN_SIZE } from "./sign.ts";
+import { BISCUIT, BLACK, LEAF, LEMON, MILK, OCHRE, PINK, UMBER, VERMILION, mix } from "./palette.ts";
 
 const BOX = "org.example.world.box";
 /** 置ける数。 */
@@ -176,11 +177,10 @@ export class Boxes {
   }
 }
 
-const WOOD: Vec = [0.62, 0.3, 0.2];
-const CREAM: Vec = [0.98, 0.92, 0.76];
-const GOLD: Vec = [0.95, 0.74, 0.3];
-const INK: Vec = [0.15, 0.12, 0.14];
-const LIGHTS: Vec[] = [[0.98, 0.5, 0.45], [0.98, 0.82, 0.4], [0.5, 0.83, 0.62]];
+const WOOD = mix(UMBER, VERMILION, 0.3);
+const CREAM = mix(MILK, BISCUIT, 0.4);
+const GOLD = mix(LEMON, OCHRE, 0.4);
+const LIGHTS: Vec[] = [PINK, LEMON, LEAF];
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
@@ -194,7 +194,7 @@ function drawSign(parts: Parts, { x, y, z }: Box, text: string, eye: Vec): void 
   const base = place([x, y, z], [1, 1, 1], Math.atan2(eye[0] - x, eye[2] - z));
   const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0) => parts.add(shape, multiply(base, place(at, size)), color, glow);
   const [width, height] = SIGN_SIZE;
-  put("tube", [0, 1.9, 0], [0.12, 0.9, 0.12], INK);
+  put("tube", [0, 1.9, 0], [0.12, 0.9, 0.12], BLACK);
   put("box", [0, HIGH, 0], [width + 0.2, height + 0.2, 0.1], WOOD);
   put("box", [0, HIGH, 0.02], [width + 0.04, height + 0.04, 0.1], CREAM, 0.6);
   parts.signs.push({ text, matrix: multiply(base, place([0, HIGH, 0.08], [width, height, 1])) });
@@ -205,7 +205,7 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
   const base = place([x, y, z], [1, 1, 1], yaw);
   const put = (shape: Shape, at: Vec, size: Vec, color: Vec, glow = 0, pitch = 0) =>
     parts.add(shape, multiply(base, place(at, size, 0, pitch)), color, glow);
-  put("box", [0, 0.06, 0], [1.1, 0.12, 0.7], INK);
+  put("box", [0, 0.06, 0], [1.1, 0.12, 0.7], BLACK);
   put("box", [0, 0.56, 0], [1, 0.9, 0.6], WOOD);
   put("tube", [0, 1.01, 0], [1, 0.6, 1], WOOD, 0, FRONT);
   // 丸い窓と、虹のような灯り。
@@ -214,7 +214,7 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
     const size = 0.9 - i * 0.14;
     put("tube", [0, 1.01, 0.02 * (i + 1)], [size, 0.6, size], color, flow, FRONT);
   });
-  put("tube", [0, 1.01, 0.08], [0.48, 0.6, 0.48], INK, 0, FRONT);
+  put("tube", [0, 1.01, 0.08], [0.48, 0.6, 0.48], BLACK, 0, FRONT);
   put("tube", [0, 1.01, 0.1], [0.16, 0.6, 0.16], GOLD, 0.3, FRONT);
   // 曲を選ぶ台と、音の出る格子。
   put("box", [0, 0.56, 0.36], [0.84, 0.1, 0.16], CREAM, 0.2);
@@ -224,8 +224,8 @@ function drawBox(parts: Parts, { x, y, z, yaw }: Box, seconds: number | undefine
     const up = (seconds * 0.35 + i / 3) % 1;
     const size = Math.sin(up * Math.PI);
     const [nx, ny] = [Math.sin(seconds * 1.5 + i * 2.1) * 0.35 + (i - 1) * 0.3, 3.1 + up * 0.9]; // 看板の上から昇る。
-    put("ball", [nx, ny, 0], [0.16 * size, 0.12 * size, 0.1 * size], INK);
-    put("box", [nx + 0.065 * size, ny + 0.16 * size, 0], [0.03 * size, 0.3 * size, 0.03 * size], INK);
-    put("box", [nx + 0.11 * size, ny + 0.28 * size, 0], [0.12 * size, 0.06 * size, 0.03 * size], INK);
+    put("ball", [nx, ny, 0], [0.16 * size, 0.12 * size, 0.1 * size], BLACK);
+    put("box", [nx + 0.065 * size, ny + 0.16 * size, 0], [0.03 * size, 0.3 * size, 0.03 * size], BLACK);
+    put("box", [nx + 0.11 * size, ny + 0.28 * size, 0], [0.12 * size, 0.06 * size, 0.03 * size], BLACK);
   }
 }
