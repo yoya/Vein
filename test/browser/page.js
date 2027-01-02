@@ -349,12 +349,34 @@ const tests = {
     draw(b, [500, 500]);
     await until("線と点が届く", () => color(a, 200, 200) === "赤" && color(a, 500, 500) === "青");
 
+    // 元に戻す・やり直すは、自分が引いた線だけ。長くて 2 本に分かれた線も、1 回で戻る。
+    check(a.find("#redo").disabled && !a.find("#undo").disabled, "使えないボタンが使える");
+    draw(a, ...Array.from({ length: 500 }, (_, i) => [100 + i * 2, 450]));
+    await until("長い線が届く", () => color(b, 200, 450) === "黒" && color(b, 1050, 450) === "黒");
+    a.find("#undo").click();
+    await until("全員の画面で、1 回で戻る", () => [a, b].every((f) => color(f, 200, 450) === "" && color(f, 1050, 450) === "" && color(f, 200, 200) === "赤"));
+    a.find("#undo").click();
+    await until("前の線も戻る", () => [a, b].every((f) => color(f, 200, 100) === ""));
+    check(a.find("#undo").disabled, "ほかの人の線を戻せる");
+    const d = await start(await page("Dan", "board", hash));
+    await until("後から来た人には、戻した線が出ない", () => color(d, 200, 200) === "赤" && color(d, 200, 100) === "" && color(d, 200, 450) === "");
+    const press = (init) => a.page.document.body.dispatchEvent(new a.page.KeyboardEvent("keydown", { ctrlKey: true, bubbles: true, ...init }));
+    press({ key: "Z", shiftKey: true });
+    a.find("#redo").click();
+    await until("やり直せる", () => [a, b, d].every((f) => color(f, 200, 100) === "黒" && color(f, 200, 450) === "黒" && color(f, 1050, 450) === "黒"));
+    press({ key: "z" });
+    await until("キーでも戻る", () => [a, b, d].every((f) => color(f, 200, 450) === "" && color(f, 200, 100) === "黒"));
+    draw(a, [700, 100], [900, 100]);
+    check(a.find("#redo").disabled, "描いた後もやり直せる");
+    d.frame.remove();
+
     pointer(b, "down", 100, 300);
     pointer(b, "move", 300, 300);
     await until("引いている途中も見える", () => color(a, 200, 300) === "青");
-    a.find("#tools button").click();
+    a.find("#clear").click();
     await until("消える", () => ["100", "200"].every((y) => color(b, 200, Number(y)) === ""));
     pointer(b, "up", 300, 300);
+    check(a.find("#undo").disabled && a.find("#redo").disabled, "消した線を戻せる");
     await until("消した後に引き終えた線は残る", () => color(a, 200, 300) === "青" && color(b, 200, 300) === "青");
 
     // 履歴に残る 500 通より多く、線を引く。最初の線は、履歴からは消える。
@@ -390,7 +412,7 @@ const tests = {
     check(!chat.text("#log").includes("sheet") && chat.find("#compose"), "チャットが、知らない種類で乱れた");
     check(a.find("body").scrollWidth <= 400, "横にはみ出した");
     const link = [...a.frame.contentDocument.querySelectorAll("nav a")].map((l) => l.href);
-    check(link.length === 3 && link.every((l) => l.endsWith(hash)), "ほかのアプリへのリンクが違う");
+    check(link.length === 4 && link.every((l) => l.endsWith(hash)), "ほかのアプリへのリンクが違う");
     for (const f of [a, b, c, chat]) f.frame.remove();
   },
 

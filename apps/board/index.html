@@ -9,14 +9,17 @@
   #tools { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem; }
   #tools input { appearance: none; width: 2.5rem; height: 2.5rem; margin: 0; border-radius: 50%; border: 0.3rem solid var(--back); background: var(--color); }
   #tools input:checked { outline: 0.2rem solid var(--accent-ink); }
-  #tools button { margin-left: auto; }
+  #tools button { padding-inline: 0.7rem; white-space: nowrap; }
+  #tools svg { display: block; width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  #redo svg { transform: scaleX(-1); }
+  #undo, #clear { margin-left: auto; }
   /* 指で描いても、画面が動かないようにする。 */
   canvas { flex: none; width: min(100% - 1rem, 120dvh); aspect-ratio: 16 / 10; margin: 0 auto; border-radius: var(--round); box-shadow: 0 0.2rem 0.8rem #0002; background: #fff; touch-action: none; }
   #text { width: fit-content; max-width: calc(100% - 1rem); margin: 0.75rem 0.5rem; padding: 0.5rem 0.9rem; overflow-wrap: anywhere; background: var(--card); border-radius: var(--round); }
   #text:empty { display: none; }
 </style>
 <header></header>
-<div id="tools"><button>すべて消去</button></div>
+<div id="tools"><button id="undo" title="元に戻す" aria-label="元に戻す"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H8"/></svg></button><button id="redo" title="やり直す" aria-label="やり直す"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a5.5 5.5 0 0 1 0 11H8"/></svg></button><button id="clear">すべて消去</button></div>
 <canvas width="1600" height="1000" aria-label="ホワイトボード"></canvas>
 <p id="text" role="log"></p>
 <script type="module" src="apps/board/board.ts"></script>

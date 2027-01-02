@@ -16,10 +16,11 @@ interface Line {
   color: string;
   points: number[];
 }
-/** 引き終えた線。n は重なる順番。 */
+/** 引き終えた線。n は重なる順番。元に戻した線は、points を空にする。v は、元に戻すか、やり直すたびに増え、大きいほうが新しい。 */
 interface Stroke extends Line {
   id: string;
   n: number;
+  v?: number;
 }
 /**
  * page は、何枚目の紙か。全部消すと次の紙に替わる。前の紙の線が後から届いても、出さない。
@@ -48,16 +49,35 @@ function add(sheet: Sheet): void {
   if (sheet.page > page) {
     page = sheet.page;
     strokes.clear();
+    done.length = undone.length = 0;
+    showButtons();
   }
-  if (sheet.page === page) for (const stroke of sheet.strokes) strokes.set(stroke.id, stroke);
+  if (sheet.page === page) for (const stroke of sheet.strokes) {
+    if (version(stroke) >= version(strokes.get(stroke.id))) strokes.set(stroke.id, stroke);
+  }
   redraw();
+}
+
+const version = (stroke?: Stroke) => stroke?.v ?? 0;
+
+/** 1 通の上限 16 KB を超えないように分けて送る。線がなくても 1 通送る。 */
+async function send(sheet: Sheet, options?: { to: string }): Promise<void> {
+  let start = 0;
+  do {
+    let end = start;
+    let size = 0;
+    // 最後の線と封筒の分を残す。
+    while (end < sheet.strokes.length && size < 10_000) size += JSON.stringify(sheet.strokes[end++]).length;
+    await room.send(SHEET, { page: sheet.page, strokes: sheet.strokes.slice(start, end) }, options);
+    start = end;
+  } while (start < sheet.strokes.length);
 }
 
 /** 自分の画面に出して、全員に送る。 */
 async function share(sheet: Sheet): Promise<void> {
   add(sheet);
   try {
-    await room.send(SHEET, sheet);
+    await send(sheet);
   } catch (error) {
     text.textContent = explain(error);
   }
@@ -69,21 +89,60 @@ room.on("message", ({ from, type, data }) => {
   if (type === "vein.text") text.replaceChildren(iconOf(from), `${from.name}: ${data.text}`);
 });
 
-document.querySelector<HTMLButtonElement>("#tools button")!.onclick = () => {
-  if (confirm("全員の画面から消去されます。よろしいですか？")) share({ page: page + 1, strokes: [] });
+const [undo, redo, clear] = document.querySelectorAll<HTMLButtonElement>("#tools button") as unknown as HTMLButtonElement[];
+
+clear!.onclick = () => {
+  if (confirm("全員の画面から消去され、元に戻せません。よろしいですか？")) share({ page: page + 1, strokes: [] });
 };
+
+// ---- 元に戻す・やり直す ----
+
+/** 自分が、押してから離すまでに引いた線。長いと、何本かに分かれている。 */
+type Drag = Stroke[];
+/** 元に戻せるものと、やり直せるもの。後ろほど新しい。今の紙の分だけ。 */
+const done: Drag[] = [];
+const undone: Drag[] = [];
+
+function showButtons(): void {
+  undo!.disabled = done.length === 0;
+  redo!.disabled = undone.length === 0;
+}
+
+function move(from: Drag[], to: Drag[], shows: boolean): void {
+  if (points.length > 0) return; // 引いている途中。
+  const drag = from.pop();
+  if (!drag) return;
+  to.push(drag);
+  showButtons();
+  share({ page, strokes: drag.map((s) => ({ ...s, v: version(strokes.get(s.id)) + 1, points: shows ? s.points : [] })) });
+}
+
+undo!.onclick = () => move(done, undone, false);
+redo!.onclick = () => move(undone, done, true);
+showButtons();
+
+addEventListener("keydown", (event) => {
+  const { target, ctrlKey, metaKey, altKey, shiftKey } = event;
+  if (!(ctrlKey || metaKey) || altKey || (target instanceof HTMLInputElement && target.type !== "radio")) return;
+  const key = event.key.toLowerCase();
+  if (key === "z") (shiftKey ? redo : undo)!.click();
+  else if (key === "y" && ctrlKey) redo!.click();
+  else return;
+  event.preventDefault();
+});
 
 // ---- 描く ----
 
 let color = COLORS[0]!;
 let points: number[] = [];
+let drag: Drag = [];
 
 for (const value of COLORS) {
   const choice = Object.assign(document.createElement("input"), { type: "radio", name: "color", checked: value === color });
   choice.ariaLabel = `色 ${value}`;
   choice.style.setProperty("--color", value);
   choice.onchange = () => (color = value);
-  document.querySelector("#tools button")!.before(choice);
+  undo!.before(choice);
 }
 
 function position(event: PointerEvent): [number, number] {
@@ -96,13 +155,19 @@ function position(event: PointerEvent): [number, number] {
 function finish(): void {
   if (points.length === 0) return;
   const n = Math.max(0, ...[...strokes.values()].map((s) => s.n)) + 1;
-  share({ page, strokes: [{ id: crypto.randomUUID(), n, color, points }] });
+  const stroke = { id: crypto.randomUUID(), n, color, points };
+  drag.push(stroke);
+  if (!done.includes(drag)) done.push(drag);
+  undone.length = 0;
+  showButtons();
+  share({ page, strokes: [stroke] });
   room.publish(PEN, { color, points: points.slice(-2) });
   points = [];
 }
 
 canvas.onpointerdown = (event) => {
   points = position(event);
+  drag = [];
   redraw();
   canvas.setPointerCapture(event.pointerId); // 紙の外に出ても、離すまで追う。
 };
@@ -146,21 +211,8 @@ room.on("member-join", async ({ nodeId: to, types }) => {
   if (!types.includes(SHEET)) return;
   if (room.members.some((m) => m.nodeId !== to && m.nodeId < room.nodeId && m.types.includes(SHEET))) return;
   // 送信中に紙が変わっても、参加時点の線を最後まで渡す。白紙でも 1 通送る。
-  const now = page;
-  const snapshot = [...strokes.values()];
-  let start = 0;
   try {
-    do {
-      let end = start;
-      let size = 0;
-      // 1 通の上限 16 KB に対し、最後の線と封筒の分を残す。
-      while (end < snapshot.length && size < 10_000) {
-        size += JSON.stringify(snapshot[end]).length;
-        end++;
-      }
-      await room.send(SHEET, { page: now, strokes: snapshot.slice(start, end) }, { to });
-      start = end;
-    } while (start < snapshot.length);
+    await send({ page, strokes: [...strokes.values()] }, { to });
   } catch {
     // 渡し終える前に去った。
   }
@@ -225,5 +277,5 @@ function isLine(d: any): boolean {
 
 function isSheet(d: any): boolean {
   return Number.isSafeInteger(d?.page) && d.page >= 0 && Array.isArray(d.strokes) &&
-    d.strokes.every((s: any) => isLine(s) && typeof s.id === "string" && Number.isSafeInteger(s.n));
+    d.strokes.every((s: any) => isLine(s) && typeof s.id === "string" && Number.isSafeInteger(s.n) && (s.v === undefined || (Number.isSafeInteger(s.v) && s.v >= 0)));
 }
