@@ -20,11 +20,11 @@ export const MAX_BOXES = 4;
 /** 受け取る数。同時に置かれたときと、片付けたものの分だけ多い。 */
 const MAX_KEPT = 20;
 /** この距離までは、小さくせずに聞こえる。 */
-export const BOX_FULL = 2.625;
+export const BOX_FULL = 3.9375;
 /** この距離まで近づくと、曲を選べる。キャラ（頭の幅 1.15 m）の 3 人分。 */
 const BOX_REACH = 3.5;
 /** 半分の大きさで聞こえる距離。 */
-const BOX_HALF = 5.4375;
+const BOX_HALF = 6.525;
 /** 距離に比例して小さくし、ここで聞こえなくなる。 */
 export const BOX_HEARING = BOX_HALF * 2 - BOX_FULL;
 /** 聞こえる所に着いたときに待たせないよう、この距離から曲を受け取り始める。 */

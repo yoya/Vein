@@ -924,7 +924,7 @@ const tests = {
       const far = Math.hypot(place.positionX.value, place.positionY.value, place.positionZ.value);
       return 1 - Math.max(0, far - place.refDistance) / (place.maxDistance - place.refDistance);
     };
-    check(a.place.distanceModel === "linear" && a.place.refDistance === 2.625 && a.place.maxDistance === 8.25, "小さくなり方が違う");
+    check(a.place.distanceModel === "linear" && a.place.refDistance === 3.9375 && Math.abs(a.place.maxDistance - 9.1125) < 0.001, "小さくなり方が違う");
     await until("曲名の看板が、拡張子なしで出る", () => [a, b].every((w) => w.signs.includes("♪ 箱の曲")));
     await until("看板の上に、置いた人の名前が出る", () => [a, b].every((w) => w.signs.includes("Ann")));
     check(![...a.signs, ...b.signs].some((text) => text.includes(".wav")), "看板に拡張子が出た");
@@ -1019,7 +1019,7 @@ const tests = {
     // 曲のない箱のほうが近くても、離れていれば、鳴っている箱が聞こえる。
     const mine = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
     const at = (far) => ({ x: mine.x + Math.sin(mine.yaw) * far, y: mine.y, z: mine.z + Math.cos(mine.yaw) * far });
-    await plain.send(TYPE, { ...mine, ...at(9), id: "playing", by: undefined });
+    await plain.send(TYPE, { ...mine, ...at(10), id: "playing", by: undefined });
     await plain.send(TYPE, { ...at(6), id: "empty", yaw: 0, list: { songs: [], gone: [] } });
     await until("手元の箱を操作できる", () => a.text("#box") === "♪ 曲を選ぶ");
     await plain.send(TYPE, { ...mine, gone: true, list: { songs: [], gone: [] } });
