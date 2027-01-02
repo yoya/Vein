@@ -26,6 +26,9 @@
   #map .far { background: #fff; }
   #stick { position: absolute; width: 7rem; height: 7rem; margin: -3.5rem; border-radius: 50%; background: #0002; border: 2px solid #fff8; pointer-events: none; }
   #stick::after { content: ""; position: absolute; inset: 2rem; border-radius: 50%; background: #fffc; transform: translate(var(--x), var(--y)); }
+  #grip { position: absolute; width: calc(var(--radius) * 2); height: calc(var(--radius) * 2); transform: translate(-50%, -50%); box-sizing: border-box; border: 3px dashed #fff; border-radius: 50%; background: #fff2; pointer-events: none; }
+  #grip span { position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, -0.4rem); width: max-content; padding: 0.3rem 0.7rem; border-radius: 0.6rem; background: #000a; color: #fff; font-size: 0.85rem; text-align: center; }
+  @media (max-height: 30rem) { #grip span { bottom: auto; top: 0; } }
   #panel { position: absolute; inset: auto 0 0; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.5rem; padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); pointer-events: none; }
   #panel form, #panel button, #panel input, #panel select { pointer-events: auto; }
   #moves { width: 5.2rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: var(--round); background: var(--card); color: inherit; font: inherit; }
@@ -46,6 +49,7 @@
   <canvas id="scene" tabindex="0" aria-label="3D のワールド。矢印キーか WASD で歩き、ドラッグか Option（Alt）+ 矢印キーで見回す"></canvas>
   <div id="labels"></div>
   <div id="stick" hidden></div>
+  <div id="grip" hidden><span>丸の中からなぞると、歩く<br>丸の外をなぞると、見回す</span></div>
   <div id="panel">
     <div id="log" role="log"></div>
     <div id="box-panel" hidden><button id="box-remove">片付ける</button> <button id="box-close">閉じる</button></div>

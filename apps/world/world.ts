@@ -11,6 +11,7 @@ import { Avatar, isPose, turn } from "./avatar.ts";
 import type { Pose } from "./avatar.ts";
 import { BOX_FULL, BOX_HEARING, Boxes, MAX_BOXES, boxTypes } from "./box.ts";
 import { Controls } from "./controls.ts";
+import type { Circle } from "./controls.ts";
 import { Painter, Parts } from "./draw.ts";
 import { landOf } from "./lands.ts";
 import { drawMap } from "./map.ts";
@@ -33,6 +34,8 @@ const LOST = 10_000;
 const BUBBLE = 8000;
 /** カメラからこの距離までの人は、細部も描く。 */
 const FINE = 14;
+/** 指でキャラを掴める半径の下限。CSS の画素。 */
+const GRIP = 100;
 
 const get = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const view = get("#view");
@@ -102,7 +105,7 @@ function remove(nodeId: string): void {
 
 // ---- 地形 ----
 
-const controls = new Controls(scene, get("#stick"), start, { jump, toggleMap, type: () => get("#say input").focus() });
+const controls = new Controls(scene, get("#stick"), start, { around, jump, toggleMap, type: () => get("#say input").focus() });
 const { look } = controls;
 /** 上がる速さ。 */
 let rising = 0;
@@ -378,6 +381,30 @@ function draw(time: number, everyone: Person[]): void {
   }
 }
 
+/** 指で掴める、自分のキャラの周り。遠くて小さく見えても掴めるように、広めにする。見回す所も残す。 */
+function around(): Circle | undefined {
+  const { x, y, z } = mine.pose;
+  const [head, feet] = [2, 0].map((up) => painter?.project([x, y + up, z]));
+  if (!head || !feet) return undefined;
+  const { clientWidth: width, clientHeight: height } = view;
+  const tall = Math.abs(feet.y - head.y) * height;
+  const radius = Math.min(Math.max(GRIP, tall), Math.min(width, height) * 0.4);
+  return { x: ((head.x + feet.x) / 2) * width, y: ((head.y + feet.y) / 2) * height, radius };
+}
+
+// 指で使う端末では、一度歩くまで、掴める範囲を見せる。
+const grip = get("#grip");
+let teaching = matchMedia("(any-pointer: coarse)").matches && !localStorage.getItem("world-walked");
+function teach(): void {
+  if (teaching && !get("#stick").hidden) {
+    teaching = false;
+    localStorage.setItem("world-walked", "1");
+  }
+  const circle = teaching ? around() : undefined;
+  grip.hidden = !circle;
+  if (circle) grip.style.cssText = `left: ${circle.x}px; top: ${circle.y}px; --radius: ${circle.radius}px`;
+}
+
 // ---- 地図 ----
 
 const map = get("#map");
@@ -410,6 +437,7 @@ function frame(time: number): void {
   const covered = window.name === FRAME ? !frameElement?.classList.contains("shown") : document.querySelector("iframe.shown");
   if (covered) return;
   if (painter) draw(time, everyone);
+  teach();
   const marks = [...people].map(([nodeId, { member, avatar }]) => ({ pose: avatar.pose, name: member?.name || "名前不明", near: near.includes(nodeId) }));
   drawMap(mapCanvas, land, map.classList.contains("open"), mine.pose, look.yaw, HEARING, marks, boxes.placed, land.things?.(room.now() / 1000));
 }

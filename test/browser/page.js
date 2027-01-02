@@ -839,6 +839,25 @@ const tests = {
     far.leave();
     await until("去った人が消える", () => !/Far/.test(names()));
     check(a.find("body").scrollWidth <= 400, "横にはみ出した");
+    // 指は、キャラの周りからなぞると歩き、ほかは見回す。キャラは、画面の真ん中に映る。
+    const ground = a.find("#scene");
+    ground.setPointerCapture = () => {}; // 作ったイベントの指は、捕まえられない。
+    const { width, height, left, top } = ground.getBoundingClientRect();
+    const finger = (type, x, y) => ground.dispatchEvent(new a.page.PointerEvent(`pointer${type}`, { pointerId: 9, pointerType: "touch", clientX: left + x, clientY: top + y, bubbles: true }));
+    await sleep(1300);
+    const still = last();
+    finger("down", 10, height / 2);
+    finger("move", 10 + 250, height / 2);
+    await sleep(1300);
+    check(a.find("#stick").hidden && Math.hypot(last().x - still.x, last().z - still.z) < 0.05, "キャラから離れた所をなぞったら歩いた");
+    finger("up", 260, height / 2);
+    finger("down", width / 2 + 30, height / 2);
+    finger("move", width / 2 + 30, height / 2 + 300);
+    await until("キャラの周りからなぞると歩く", () => Math.hypot(last().x - still.x, last().z - still.z) > 1);
+    finger("up", width / 2 + 30, height / 2 + 300);
+    check(a.find("#stick").hidden, "指を離しても、棒が残る");
+    const swung = Math.atan2(Math.sin(still.yaw - last().yaw), Math.cos(still.yaw - last().yaw));
+    check(Math.abs(swung) > 0.8, `指で見る向きが変わっていない: ${swung}`);
     clearInterval(sending);
     a.frame.remove();
     b.leave();

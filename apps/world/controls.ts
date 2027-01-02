@@ -1,7 +1,16 @@
 // 歩く・見回す操作。キーボード、マウス、指の棒に対応する。
 
-/** 操作のうち、歩く・見回す以外のもの。 */
+/** 画面の上の円。CSS の画素。 */
+export interface Circle {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/** 歩く・見回す以外の操作と、歩くのに要る画面の様子。 */
 export interface Actions {
+  /** 自分のキャラの周り。指でここからなぞると歩く。画面に出ていなければ undefined。 */
+  around(): Circle | undefined;
   jump(): void;
   /** open を省くと、開いていれば閉じ、閉じていれば開く。 */
   toggleMap(open?: boolean): void;
@@ -97,8 +106,9 @@ export class Controls {
   #touch({ pointerId, pointerType, offsetX: x, offsetY: y }: PointerEvent): void {
     this.#scene.focus();
     this.#scene.setPointerCapture(pointerId);
-    // 指なら、画面の左半分は歩く棒、右半分は見回す。
-    const walks = pointerType === "touch" && x < this.#scene.clientWidth / 2 && ![...this.#pointers.values()].some((p) => p.walks);
+    // 指なら、キャラの周りからなぞると歩き、ほかは見回す。歩き始めたら、離すまで、どこまでなぞっても歩く。
+    const around = pointerType === "touch" ? this.#actions.around() : undefined;
+    const walks = !!around && Math.hypot(x - around.x, y - around.y) <= around.radius && ![...this.#pointers.values()].some((p) => p.walks);
     this.#pointers.set(pointerId, { walks, x0: x, y0: y, x, y });
     if (!walks) return;
     this.#pad.hidden = false;
