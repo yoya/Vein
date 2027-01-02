@@ -1543,10 +1543,11 @@ const tests = {
 
     b.press("次の曲");
     await until("両方が次の曲に替わる", () => together(0.2) && a.audio.duration === 50 && a.songs()[1] === "▶ 二曲目");
-    b.press("停止（全員）");
+    check(["曲を追加", "停止", "次の曲"].every((label, i) => b.page.document.querySelectorAll("#music .music > div button")[i].textContent === label), "ボタンの並びが違う");
+    b.press("停止");
     await until("両方が止まる", () => a.audio.paused && b.audio.paused && a.find("#music p").textContent.startsWith("停止中"));
     const stopped = a.audio.currentTime;
-    a.press("再生（全員）");
+    a.press("再生");
     await until("続きから鳴る", () => together(stopped - 0.2));
 
     // 足した人が抜けても続く。後から来た人は、残った人から受け取る。
@@ -1560,10 +1561,15 @@ const tests = {
     await until("触れたほうだけで鳴る", () => c.audio.paused && !d.audio.paused);
     c.touch();
     await until("元に戻る", () => !c.audio.paused && d.audio.paused);
-    b.press("自分だけミュート");
-    await until("自分だけ消える", () => b.audio.paused && !c.audio.paused);
-    b.press("聴く");
-    await until("また鳴る", () => !b.audio.paused);
+    // 音量を 0 にすると、自分だけ聞こえなくなり、曲は進み続ける。
+    const volume = b.find("#music [type=range]");
+    const turn = (value) => {
+      volume.value = value;
+      volume.dispatchEvent(new b.page.Event("input"));
+    };
+    turn("0");
+    check(b.audio.volume === 0 && !b.audio.paused && c.audio.volume > 0 && !c.audio.paused, "音量を 0 にしても、自分だけが消えない");
+    turn("0.4");
     for (const left of [1, 0]) {
       [...c.page.document.querySelectorAll("#music li button")].find((x) => x.textContent === "削除").click();
       await until("一覧から消える", () => b.songs().length === left && c.songs().length === left);
@@ -1573,8 +1579,9 @@ const tests = {
     // 公開ルームでは、触れただけでは鳴らさない。
     const { invite: open2 } = await openRooms(["Plain"], TYPES, { kind: "public", roomName: `BGM ${Math.random()}` });
     const e = await open("Eve", 0, true, open2);
-    check([...e.page.document.querySelectorAll("#music button")].some((x) => x.textContent === "聴く"), "公開ルームで、押す前から聴くことになっている");
-    localStorage.removeItem("bgm");
+    check([...e.page.document.querySelectorAll("#music button")].some((x) => x.textContent === "聴く" && !x.hidden), "公開ルームで、押す前から聴くことになっている");
+    e.press("聴く");
+    check([...e.page.document.querySelectorAll("#music button")].every((x) => x.textContent !== "聴く" || x.hidden), "押した後も「聴く」が残る");
   },
 
   async "アプリの URL：/ で名前を一度だけ聞き、そのままチャットに入る。前の URL の招待でも入れる"() {

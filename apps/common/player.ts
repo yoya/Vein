@@ -93,8 +93,8 @@ export class Player {
   readonly panel = document.createElement("div");
   /** 表示が変わったときに呼ぶ。 */
   onDraw = (): void => {};
-  /** 聴きたいか。公開ルームの BGM は、見知らぬ人の曲が急に鳴らないように、押すまで鳴らさない。箱は、自分で近づいて聴くものなので鳴らす。 */
-  wanted: boolean;
+  /** 鳴らしてよいか。公開ルームの BGM は、見知らぬ人の曲が急に鳴らないように、「聴く」を押すまで鳴らさない。箱は、自分で近づいて聴くものなので鳴らす。 */
+  #wanted: boolean;
   readonly #room: Room;
   readonly #isBox: boolean;
   /** 曲がないときの説明。 */
@@ -115,20 +115,20 @@ export class Player {
   readonly #skip: HTMLButtonElement;
   readonly #volume: HTMLInputElement;
 
-  /** key は、自分だけ消したことを覚える名前。 */
-  constructor(room: Room, key: "bgm" | "box", empty: string) {
+  constructor(room: Room, isBox: boolean, empty: string) {
     this.#room = room;
-    this.#isBox = key === "box";
+    this.#isBox = isBox;
     this.#empty = empty;
-    const remembers = this.#isBox || room.kind === "private";
-    this.wanted = remembers && localStorage.getItem(key) !== "off";
-    this.#listen = button("", () => {
-      this.wanted = !this.wanted;
-      if (remembers) localStorage.setItem(key, this.wanted ? "on" : "off");
-      for (const [id, text] of states) if (!text.startsWith("受信中")) states.delete(id); // もう一度試す。
+    this.#wanted = isBox || room.kind === "private";
+    this.#listen = button("聴く", () => {
+      this.#wanted = true;
       this.update();
     });
-    this.#pause = button("", () => this.#edit(togglePause));
+    this.#listen.className = "main";
+    this.#pause = button("", () => {
+      for (const [id, text] of states) if (!text.startsWith("受信中")) states.delete(id); // もう一度試す。
+      this.#edit(togglePause);
+    });
     this.#skip = button("次の曲", () => this.#edit((list, time) => {
       const now = nowPlaying(list, time);
       return now ? playSong(list, songAfter(list, now.song.id)!, time) : list;
@@ -148,11 +148,11 @@ export class Player {
     loudness.append("自分の音量 ", this.#volume);
     loudness.hidden = !this.#canFade; // iPhone では、本体のボタンでだけ変えられる。
     const controls = document.createElement("div");
-    controls.append(this.#listen, this.#pause, this.#skip, add);
+    controls.append(add, this.#pause, this.#skip);
     const note = document.createElement("small");
     note.textContent = `曲と再生位置は全員で共通です。曲のファイルは、聴く人に送信され${this.#isBox ? "ます" : "、チャットにも表示されます"}。ほかの人に送っても問題のない曲だけを追加してください。${this.#isBox ? "置いた人" : "全員"}がルームを退出すると削除されます。`;
     this.panel.className = "music";
-    this.panel.append(this.#title, controls, loudness, this.#songs, problem, note, picker);
+    this.panel.append(this.#title, this.#listen, controls, loudness, this.#songs, problem, note, picker);
     players.add(this);
     room.on("closed", () => this.follow(undefined));
     this.update();
@@ -218,7 +218,7 @@ export class Player {
     this.draw();
     if (!now || now.paused) return;
     // 次の曲を、先に集めておく。
-    if (this.wanted && touched && urls.has(now.song.id)) ready(songAfter(this.#source!.list, now.song.id)!);
+    if (this.#wanted && touched && urls.has(now.song.id)) ready(songAfter(this.#source!.list, now.song.id)!);
     const wait = now.position < 0 ? -now.position : now.song.ms - now.position;
     this.#timer = setTimeout(() => this.update(), Math.min(1000, wait));
   }
@@ -227,30 +227,29 @@ export class Player {
   get label(): string {
     const now = this.#now;
     if (!now) return "";
-    return `♪ ${!this.wanted ? "（ミュート中）" : touched ? "" : "（画面を押すと再生）"}${now.song.name}`;
+    return `♪ ${!this.#wanted ? "（「聴く」で再生）" : touched ? "" : "（画面を押すと再生）"}${now.song.name}`;
   }
 
   draw(): void {
     const now = this.#now;
     const songs = this.#source?.list.songs ?? [];
     const waiting = now && !files.has(now.song.id) ? "曲の受信を待っています" : "";
-    const state = now && this.wanted && touched ? ` ${states.get(now.song.id) ?? waiting}` : "";
+    const state = now && this.#wanted && touched ? ` ${states.get(now.song.id) ?? waiting}` : "";
     this.#title.textContent = now
       ? `${now.paused ? "停止中" : "再生中"}：${now.song.name}（${clock(now.position)} / ${clock(now.song.ms)}）${state}`
       : this.#empty;
-    const key = JSON.stringify([songs, now?.song.id, now?.paused, this.wanted, touched]);
+    const key = JSON.stringify([songs, now?.song.id, now?.paused, this.#wanted, touched]);
     if (key === this.#drawn) return; // 毎秒作り直すと、ボタンを押せないことがある。
     this.#drawn = key;
-    this.#listen.textContent = this.wanted ? "自分だけミュート" : "聴く";
-    this.#listen.className = this.wanted ? "" : "main";
-    this.#pause.textContent = now?.paused ? "再生（全員）" : "停止（全員）";
+    this.#listen.hidden = this.#wanted;
+    this.#pause.textContent = now?.paused ? "再生" : "停止";
     this.#pause.disabled = this.#skip.disabled = !now;
     this.#songs.replaceChildren(...songs.map((song) => {
       const item = document.createElement("li");
       const isNow = song.id === now?.song.id;
       if (isNow) item.setAttribute("aria-current", "true");
       const choose = button(`${isNow ? "▶ " : ""}${song.name}`, () => this.#edit((list, time) => playSong(list, song, time)));
-      choose.title = "この曲を最初から再生（全員）";
+      choose.title = "この曲を最初から再生";
       const remove = button("削除", () => {
         this.#edit((list, time) => removeSong(list, song.id, time));
         this.#room.removeFile(song.id).catch(() => {}); // 自分が足した曲でなければ、一覧から外すだけ。
@@ -300,7 +299,7 @@ export class Player {
 
   #play(now: ReturnType<typeof nowPlaying>): void {
     const { audio } = this;
-    if (!this.wanted || !touched || !now || now.paused || now.position < 0 || !ready(now.song)) return audio.pause();
+    if (!this.#wanted || !touched || !now || now.paused || now.position < 0 || !ready(now.song)) return audio.pause();
     const { id } = now.song;
     if (this.#loaded !== id) {
       this.#loaded = id;
