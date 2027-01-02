@@ -17,6 +17,15 @@ export function lengthOf(file: Blob): Promise<number> {
   }).finally(() => URL.revokeObjectURL(url));
 }
 
+/** Apple ロスレス（ALAC）か。iPhone や Safari では鳴るが、Chrome などでは鳴らない。 */
+export async function isAppleLossless(file: Blob): Promise<boolean> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const has = (at: number, name: string) => [...name].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+  // MP4 の中で音声の形式を書く所。「stsd」、版、個数、大きさ、形式の名前の順に並ぶ。
+  for (let at = bytes.indexOf(0x73); at >= 0; at = bytes.indexOf(0x73, at + 1)) if (has(at, "stsd") && has(at + 16, "alac")) return true;
+  return false;
+}
+
 /** 0.1 秒の無音。 */
 export function silence(): Blob {
   const rate = 8000;

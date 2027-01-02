@@ -70,6 +70,7 @@ export class Boxes {
   placed: Placed[] = [];
   /** 操作できる所にあるもの。 */
   atHand: Placed | undefined;
+  #heard: Placed | undefined;
   readonly #room: Room;
   readonly #all = new Map<string, Placed>();
 
@@ -111,16 +112,15 @@ export class Boxes {
     this.#send(box);
   }
 
-  /** 一番近い 1 台だけを鳴らす。聞こえる所になければ undefined。 */
+  /** 1 台だけを鳴らす。操作できる所にあればそれ、なければ、鳴っている中で一番近いもの。聞こえる所になければ undefined。 */
   listen(x: number, y: number, z: number): Placed | undefined {
-    let heard: Placed | undefined;
-    let far = BOX_HEARING;
-    for (const box of this.placed) {
-      const distance = Math.hypot(box.x - x, box.y - y, box.z - z);
-      if (distance < far) [heard, far] = [box, distance];
-    }
-    this.atHand = far < BOX_REACH ? heard : undefined;
+    const away = (box: Box) => Math.hypot(box.x - x, box.y - y, box.z - z);
+    const near = this.placed.filter((box) => away(box) < BOX_HEARING).sort((a, b) => away(a) - away(b));
+    this.atHand = near[0] && away(near[0]) < BOX_REACH ? near[0] : undefined;
+    const heard = this.atHand ?? near.find((box) => this.#isPlaying(box)) ?? near[0];
+    const far = heard ? away(heard) : BOX_HEARING;
     this.player.follow(heard);
+    this.#heard = heard;
     this.audible = heard !== undefined && this.#isPlaying(heard);
     hushBgm(this.audible ? Math.min(1, (1 - far / BOX_HEARING) * 1.5) : 0);
     return heard;
@@ -141,7 +141,7 @@ export class Boxes {
     for (const box of this.placed) {
       const now = nowPlaying(box.list, this.#room.now());
       drawBox(parts, box, now?.paused === false ? seconds : undefined);
-      if (now) drawSign(parts, box, signText(now), eye);
+      if (now) drawSign(parts, box, signText(now, box === this.#heard ? this.player.trouble : ""), eye);
       if (now?.paused === false) drawNotes(parts, box, seconds, eye);
     }
   }
@@ -187,8 +187,8 @@ const NOTES: Vec[] = [VERMILION, LEMON, CERULEAN, ORANGE, SAP, WISTERIA];
 /** 筒を、正面に向ける。 */
 const FRONT = Math.PI / 2;
 
-/** 看板に書く文字。曲の名前は、足すときに拡張子を省いてある。 */
-export const signText = ({ song, paused }: Now) => `${paused ? "停止中：" : "♪ "}${song.name || "曲名なし"}`;
+/** 看板に書く文字。trouble は、自分には聞こえない理由。曲の名前は、足すときに拡張子を省いてある。 */
+export const signText = ({ song, paused }: Now, trouble = "") => `${paused ? "停止中：" : trouble ? `${trouble}：` : "♪ "}${song.name || "曲名なし"}`;
 
 /** 看板の中心の高さ。箱の前に立つ人の名札と、重なりにくくする。 */
 const HIGH = 2.65;

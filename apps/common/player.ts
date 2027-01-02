@@ -2,12 +2,17 @@
 // 曲はファイルとして送り、受け取った人も配る。足した人が抜けても、持っている人がいれば鳴らせる。設計は docs/DESIGN.md の 7.10。
 
 import type { IncomingFile, Room } from "../../src/client/index.ts";
-import { lengthOf, silence } from "./audio-file.ts";
+import { isAppleLossless, lengthOf, silence } from "./audio-file.ts";
 import { MAX_NAME, MAX_SONGS, addSong, nowPlaying, playSong, removeSong, songAfter, togglePause } from "./playlist.ts";
 import type { Playlist, Song } from "./playlist.ts";
 import { button, explain } from "./ui.ts";
 
-const KINDS = ["mp3", "m4a", "aac", "wav", "ogg", "opus", "flac"];
+/** 追加できる拡張子と、鳴らすときの MIME 型。 */
+const KINDS = new Map([
+  ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["aac", "audio/aac"], ["wav", "audio/wav"], ["ogg", "audio/ogg"], ["opus", "audio/ogg"], ["flac", "audio/flac"],
+]);
+const extensionOf = (name: string) => name.split(".").pop()!.toLowerCase();
+const UNPLAYABLE = "このブラウザでは再生できません";
 /** 3D に置いたミュージックボックスの曲に付ける MIME 型。受け取った側は、これで見分けて、送られたファイルとしては見せない。 */
 const BOX_SONG = "application/x-vein-box-song";
 export const isBoxSong = ({ mime }: Pick<IncomingFile, "mime">): boolean => mime === BOX_SONG;
@@ -15,6 +20,8 @@ export const isBoxSong = ({ mime }: Pick<IncomingFile, "mime">): boolean => mime
 const MAX_DRIFT = 150;
 /** 位置を合わせ直してから、落ち着くまで。 */
 const SETTLE = 5000;
+/** 曲を受け取れなかったとき、取り直すまで。持っている人が、戻っていることがある。 */
+const RETRY = 10_000;
 /** 鳴り出すまでの遅れとみなす上限（ミリ秒）。これより大きいずれは、計算機が混んで止まったものとみなす。 */
 const MAX_LEAD = 500;
 
@@ -26,7 +33,7 @@ export interface Source {
 
 // ---- 曲のファイル。1 つのページで開くルームは 1 つなので、ここに持つ ----
 
-const files = new Map<string, Pick<IncomingFile, "blob">>();
+const files = new Map<string, Pick<IncomingFile, "blob" | "name">>();
 const urls = new Map<string, string>();
 /** 集めているか、集められなかった曲。 */
 const states = new Map<string, string>();
@@ -47,10 +54,17 @@ function ready({ id }: Song): boolean {
   file.blob({ onProgress: (ratio) => show(`受信中 ${Math.floor(ratio * 100)}%`) }).then(
     (blob) => {
       states.delete(id);
-      if (isUsed(id)) urls.set(id, URL.createObjectURL(blob));
+      // 届いたものには音声の型が付かず、Safari は MP3 や AAC を鳴らせないことがある。
+      if (isUsed(id)) urls.set(id, URL.createObjectURL(new Blob([blob], { type: KINDS.get(extensionOf(file.name)) })));
       updatePlayers();
     },
-    (error) => show(explain(error)),
+    (error) => {
+      show(explain(error));
+      setTimeout(() => {
+        states.delete(id);
+        updatePlayers();
+      }, RETRY);
+    },
   );
   return false;
 }
@@ -160,7 +174,7 @@ export class Player {
 
   /** 曲を追加するボタン。失敗の理由は problem に出す。 */
   #openPicker(problem: HTMLElement): { add: HTMLButtonElement; picker: HTMLInputElement } {
-    const accept = `audio/*,${KINDS.map((kind) => `.${kind}`).join()}`;
+    const accept = `audio/*,${[...KINDS.keys()].map((kind) => `.${kind}`).join()}`;
     const picker = Object.assign(document.createElement("input"), { type: "file", accept, multiple: true, hidden: true });
     const add = button("曲を追加", () => picker.click());
     picker.onchange = async () => {
@@ -230,6 +244,15 @@ export class Player {
     return `♪ ${!this.#wanted ? "（「聴く」で再生）" : touched ? "" : "（画面を押すと再生）"}${now.song.name}`;
   }
 
+  /** 鳴っているはずなのに、自分には聞こえない理由。聞こえていれば空。 */
+  get trouble(): string {
+    const now = this.#now;
+    if (!now || now.paused || !this.#wanted) return "";
+    if (!touched) return "画面を押すと聞こえます";
+    if (urls.has(now.song.id)) return "";
+    return !states.has(now.song.id) || states.get(now.song.id)!.startsWith("受信中") ? "受信中" : states.get(now.song.id) === UNPLAYABLE ? UNPLAYABLE : "受信できません";
+  }
+
   draw(): void {
     const now = this.#now;
     const songs = this.#source?.list.songs ?? [];
@@ -272,10 +295,11 @@ export class Player {
 
   async #add(source: Source, file: File): Promise<void> {
     if (source.list.songs.length >= MAX_SONGS) throw `曲は ${MAX_SONGS} 曲までです`;
-    if (!KINDS.includes(file.name.split(".").pop()!.toLowerCase())) throw "対応していない形式のファイルです";
+    if (!KINDS.has(extensionOf(file.name))) throw "対応していない形式のファイルです";
+    if (await isAppleLossless(file)) throw "Apple ロスレスの曲は、iPhone と Safari 以外では再生できません。MP3 か AAC に変換してください";
     const ms = await lengthOf(file);
     const id = await this.#room.sendFile(this.#isBox ? new File([file], file.name, { type: BOX_SONG }) : file);
-    files.set(id, { blob: async () => file });
+    files.set(id, { blob: async () => file, name: file.name });
     const name = file.name.replace(/\.[^.]*$/, "").replace(/\p{Cc}/gu, "").slice(0, MAX_NAME);
     const time = this.#room.now();
     source.change(addSong(source.list, { id, name, ms, at: Math.round(time) }, time));
@@ -318,7 +342,7 @@ export class Player {
       if (error.name === "AbortError") return; // すぐに、次の曲に替わったか、止めた。
       if (error.name === "NotAllowedError") touched = false; // もう一度触れてもらう。
       else {
-        states.set(id, "このブラウザでは再生できません");
+        states.set(id, UNPLAYABLE);
         urls.delete(id);
       }
       this.draw();

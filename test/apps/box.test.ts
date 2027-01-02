@@ -34,6 +34,7 @@ test("看板には曲名を出し、止めているときは文字でも示す",
   const now = { song, position: 0, paused: false };
   assert.equal(signText(now), "♪ 曲");
   assert.equal(signText({ ...now, paused: true }), "停止中：曲");
+  assert.equal(signText(now, "受信中"), "受信中：曲");
   assert.equal(signText({ ...now, song: { ...song, name: "" } }), "♪ 曲名なし");
 });
 

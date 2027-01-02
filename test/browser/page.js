@@ -217,6 +217,12 @@ const wav = (page, name, seconds) => {
   for (let i = 44; i < data.byteLength; i++) data.setUint8(i, 128 + (i % 20 < 10 ? 1 : 0));
   return new page.File([data], name, { type: "audio/wav" });
 };
+/** 曲名などの情報が付いていない、無音の MP3。1 フレームは 1152 サンプル。 */
+const mp3 = (page, name, seconds) => {
+  const frame = new Uint8Array(417);
+  frame.set([0xff, 0xfb, 0x90, 0xc4]);
+  return new page.File(Array(Math.ceil((seconds * 44100) / 1152)).fill(frame), name, { type: "audio/mpeg" });
+};
 /** ファイルを選ぶ欄に入れる。 */
 function choose(page, picker, files) {
   const data = new page.DataTransfer();
@@ -937,7 +943,7 @@ const tests = {
 
     // 置いた人が去ると、ほかの人の所からも消える。遅れて届いても、出ない。
     b.find("#box").click();
-    choose(b.page, b.find("#box-panel [type=file]"), [wav(b.page, "置き土産.wav", 60)]);
+    choose(b.page, b.find("#box-panel [type=file]"), [mp3(b.page, "置き土産.mp3", 60)]);
     await until("ほかの人にも聞こえる", () => !a.box.paused && !b.box.paused);
     const left = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
     check(plain.members.find((m) => m.name === "Ben").nodeId === left.by, "置いた人が違う");
@@ -957,6 +963,68 @@ const tests = {
     await until("公開ルームでも箱は鳴る", () => !c.box.paused && c.box.duration === 60);
     check(c.bgm.paused && c.find("#music p").textContent.includes("背景"), "公開ルームの BGM が、押す前に鳴った");
     c.frame.remove();
+  },
+
+  async "アプリの 3D の曲が届かないとき：多くの曲を追加しても、受け取りに失敗しても聞こえ、曲のない箱は邪魔をしない"() {
+    const TYPE = "org.example.world.box";
+    const { rooms: [plain], invite } = await openRooms(["Plain"], { [TYPE]: { version: 1, check: () => true } });
+    const open = async (name, prepare) => {
+      const world = await openFrame(`/world?name=${name}${invite.slice(invite.indexOf("#"))}`);
+      const { page } = world;
+      await until("名前の欄が出る", () => world.find("dialog[open]"));
+      const { Audio } = page;
+      const made = [];
+      page.Audio = function (...args) {
+        made.push(new Audio(...args));
+        return made.at(-1);
+      };
+      world.signs = [];
+      const { prototype } = page.CanvasRenderingContext2D;
+      const { fillText } = prototype;
+      prototype.fillText = function (text, ...at) {
+        if (!this.canvas.isConnected) world.signs.push(text);
+        return fillText.call(this, text, ...at);
+      };
+      await enter(world);
+      await until("3D が動き出す", () => world.text("#near"));
+      world.box = made[1];
+      world.restore = prepare?.(page);
+      page.document.body.click();
+      return world;
+    };
+    const a = await open("Ann");
+    a.find("#box").click();
+    // 全部で 100 MB を超える。最初の曲も、後から来た人に届くこと。
+    const big = (name) => new a.page.File([wav(a.page, name, 60), new Uint8Array(19 * 1024 * 1024)], name);
+    choose(a.page, a.find("#box-panel [type=file]"), [1, 2, 3, 4, 5, 6].map((n) => big(`曲${n}.wav`)));
+    await until("全部入る", () => a.page.document.querySelectorAll("#box-panel li").length === 6, 60_000);
+    const b = await open("Ben");
+    await until("後から来た人にも聞こえる", () => !b.box.paused && b.box.currentTime > 0.5, 25_000);
+
+    // 受け取りに失敗しても、しばらくして取り直す。集めた断片をまとめる所で、失敗させる。
+    const c = await open("Cat", (page) => {
+      const { Blob } = page;
+      page.Blob = function (parts, options) {
+        if (options?.type === "application/octet-stream") throw new Error("失敗させる");
+        return new Blob(parts, options);
+      };
+      return () => (page.Blob = Blob);
+    });
+    await until("失敗が分かる", () => c.signs.some((text) => text.startsWith("受信できません：")), 20_000);
+    c.restore();
+    await until("取り直して聞こえる", () => !c.box.paused && c.box.currentTime > 0.5, 40_000);
+
+    // 曲のない箱のほうが近くても、離れていれば、鳴っている箱が聞こえる。
+    const mine = plain.got("message").filter((m) => m.type === TYPE).at(-1).data;
+    const at = (far) => ({ x: mine.x + Math.sin(mine.yaw) * far, y: mine.y, z: mine.z + Math.cos(mine.yaw) * far });
+    await plain.send(TYPE, { ...mine, ...at(12), id: "playing", by: undefined });
+    await plain.send(TYPE, { ...at(7), id: "empty", yaw: 0, list: { songs: [], gone: [] } });
+    await until("手元の箱を操作できる", () => a.text("#box") === "♪ 曲を選ぶ");
+    await plain.send(TYPE, { ...mine, gone: true, list: { songs: [], gone: [] } });
+    await until("手元の箱が消える", () => a.text("#box") === "♪ 置く");
+    await sleep(500);
+    check(!a.box.paused, "曲のない箱のほうが近いと、鳴っている箱が聞こえない");
+    for (const x of [a, b, c]) x.frame.remove();
   },
 
   async "アプリの 3D の地形：ルームを作るときに選び、後から入った人にも、1 人で読み込み直しても、入り直しても同じ"() {
