@@ -3,7 +3,7 @@
 
 import type { Bytes } from "../protocol/bytes.ts";
 import { VeinError } from "../protocol/errors.ts";
-import { PIECE_SIZE, chunkSize, formatPiece, hashChunk, readPiece } from "../protocol/file.ts";
+import { CHUNK_SIZE, PIECE_SIZE, chunkSize, formatPiece, hashChunk, readPiece } from "../protocol/file.ts";
 import type { Manifest } from "../protocol/file.ts";
 import { formatControl } from "./control.ts";
 import type { FileControl } from "./control.ts";
@@ -63,6 +63,8 @@ interface Download {
 
 interface Entry {
   chunks: (Bytes | undefined)[];
+  /** 自分が送ったファイルの元。chunks を捨てた後は、ここから読んで配る。 */
+  source: Blob | undefined;
   bytes: number;
   /** このファイルを集めているか持っている隣と、その人が持つ断片。 */
   partners: Map<string, Set<number>>;
@@ -83,7 +85,8 @@ interface Receiving {
 
 interface Neighbor {
   link: FileLink;
-  sending: { file: string; chunk: number; data: Bytes; offset: number }[];
+  /** data は、元のファイルから読み終わるまで undefined。 */
+  sending: { file: string; chunk: number; data: Bytes | undefined; offset: number }[];
   receiving: Receiving[];
   heardAt: number;
   pausedUntil: number;
@@ -124,10 +127,10 @@ export class Files {
 
   // ---- アプリから ----
 
-  /** 自分のファイルを配れるようにする。 */
-  share(file: string, chunks: Bytes[], onReceived?: (nodeId: string, ratio: number) => void): void {
+  /** 自分のファイルを配れるようにする。source があれば、持ちすぎて chunks を捨てた後も配り続ける。 */
+  share(file: string, chunks: Bytes[], onReceived?: (nodeId: string, ratio: number) => void, source?: Blob): void {
     const bytes = chunks.reduce((n, c) => n + c.length, 0);
-    this.#files.set(file, { chunks, bytes, partners: new Map(), onReceived, download: undefined, only: undefined });
+    this.#files.set(file, { chunks, source, bytes, partners: new Map(), onReceived, download: undefined, only: undefined });
     this.#bytes += bytes;
     this.#evict(file);
   }
@@ -137,7 +140,7 @@ export class Files {
     file: string, manifest: Manifest, sender: string, onProgress?: (ratio: number) => void, onlySender = false,
   ): Promise<Bytes[]> {
     const known = this.#files.get(file);
-    if (known) return known.download?.promise ?? Promise.resolve(known.chunks as Bytes[]);
+    if (known) return known.download?.promise ?? Promise.all(known.chunks.map((chunk, i) => chunk ?? readChunk(known.source!, i)));
     const { promise, resolve, reject } = Promise.withResolvers<Bytes[]>();
     const download: Download = {
       sender,
@@ -154,7 +157,7 @@ export class Files {
     };
     const chunks = manifest.chunks.map(() => undefined);
     const only = onlySender ? sender : undefined;
-    this.#files.set(file, { chunks, bytes: 0, partners: new Map(), onReceived: undefined, download, only });
+    this.#files.set(file, { chunks, source: undefined, bytes: 0, partners: new Map(), onReceived: undefined, download, only });
     this.#activate();
     return promise;
   }
@@ -210,13 +213,27 @@ export class Files {
     const entry = this.#files.get(control.file);
     if (!neighbor) return;
     if (control.type === "want") {
-      const data = entry && entry.only === undefined ? entry.chunks[control.chunk] : undefined;
-      if (!data || neighbor.sending.length >= MAX_QUEUE) {
-        neighbor.link.send("ctl", formatControl({ type: "none", file: control.file, chunk: control.chunk }));
-        return;
-      }
-      neighbor.sending.push({ file: control.file, chunk: control.chunk, data, offset: 0 });
-      this.flush(from);
+      const { file, chunk } = control;
+      const refuse = () => neighbor.link.send("ctl", formatControl({ type: "none", file, chunk }));
+      const data = entry && entry.only === undefined ? entry.chunks[chunk] : undefined;
+      const source = chunk < (entry?.chunks.length ?? 0) ? entry!.source : undefined;
+      if ((!data && !source) || neighbor.sending.length >= MAX_QUEUE) return void refuse();
+      const sending: Neighbor["sending"][number] = { file, chunk, data, offset: 0 };
+      neighbor.sending.push(sending);
+      if (data) return this.flush(from);
+      readChunk(source!, chunk).then(
+        (read) => {
+          sending.data = read;
+          if (this.#neighbors.get(from) === neighbor) this.flush(from);
+        },
+        () => {
+          // 元のファイルが、消されたか、書き換えられた。
+          neighbor.sending.splice(neighbor.sending.indexOf(sending), 1);
+          if (this.#neighbors.get(from) !== neighbor) return;
+          refuse();
+          this.flush(from);
+        },
+      );
       return;
     }
     if (!entry || (entry.only ?? from) !== from) return;
@@ -296,6 +313,7 @@ export class Files {
     const neighbor = this.#neighbors.get(nodeId);
     for (let next = neighbor?.sending[0]; neighbor && next; next = neighbor.sending[0]) {
       const { file, chunk, offset, data } = next;
+      if (!data) return; // 読み終わったら、また呼ばれる。
       const part = data.subarray(offset, offset + PIECE_SIZE);
       if (!neighbor.link.send("bulk", formatPiece({ file, chunk, offset, data: part }))) return;
       next.offset += part.length;
@@ -329,7 +347,7 @@ export class Files {
 
   #tell(nodeId: string, type: "seek" | "holds", file: string, entry: Entry): void {
     if ((entry.only ?? nodeId) !== nodeId) return;
-    const chunks = [...entry.chunks.keys()].filter((c) => entry.chunks[c]);
+    const chunks = [...entry.chunks.keys()].filter((c) => entry.chunks[c] || entry.source);
     this.#neighbors.get(nodeId)?.link.send("ctl", formatControl({ type, file, chunks }));
   }
 
@@ -374,11 +392,17 @@ export class Files {
     this.#activate();
   }
 
-  /** 持ちすぎたら、古いものから配るのをやめる。集めている途中のものは残す。 */
+  /** 持ちすぎたら、古いものから捨てる。自分が送ったものは、元のファイルから読んで配り続ける。集めている途中のものは残す。 */
   #evict(keep: string): void {
     for (const [file, entry] of this.#files) {
       if (this.#bytes <= this.#keepBytes) return;
-      if (file !== keep && !entry.download) this.#drop(file);
+      if (file === keep || entry.download) continue;
+      if (!entry.source) this.#drop(file);
+      else {
+        this.#bytes -= entry.bytes;
+        entry.bytes = 0;
+        entry.chunks = entry.chunks.map(() => undefined);
+      }
     }
   }
 
@@ -386,4 +410,8 @@ export class Files {
     this.#bytes -= this.#files.get(file)!.bytes;
     this.#files.delete(file);
   }
+}
+
+async function readChunk(source: Blob, chunk: number): Promise<Bytes> {
+  return new Uint8Array(await source.slice(chunk * CHUNK_SIZE, (chunk + 1) * CHUNK_SIZE).arrayBuffer());
 }

@@ -294,6 +294,25 @@ test("持つ量の上限を超えたら、古いファイルから配るのを�
   assert.ok(results[1]!.at);
 });
 
+test("自分が送ったファイルは、上限を超えても、元のファイルから読んで配り続ける", async () => {
+  const swarm = new Swarm(1);
+  const [a, b] = [swarm.add(3 * MB), swarm.add()];
+  swarm.link(a, b);
+  const files = [await sample(2 * MB + 5), await sample(2 * MB), await sample(2 * MB)];
+  const broken = Object.assign(new Blob(), { slice: () => ({ arrayBuffer: () => Promise.reject(new Error("消された")) }) });
+  files.forEach((f, i) => a.files.share(f.id, f.chunks, undefined, i === 1 ? broken : new Blob(f.chunks)));
+  const results = files.map((f) => fetch(swarm, b, f, a));
+  const own = await a.files.fetch(files[0]!.id, files[0]!.manifest, a.id);
+  assert.deepEqual(own.map((c) => c.length), files[0]!.chunks.map((c) => c.length));
+  for (let i = 0; i < 100; i++) {
+    await swarm.net.run(1000);
+    await new Promise((done) => setTimeout(done, 2)); // 読み終わるのを待つ。
+  }
+  assert.ok(results[0]!.at && results[2]!.at, "配れない");
+  assert.equal(results[1]!.code, "file-lost", "元が読めないときに、あきらめない");
+  assert.deepEqual([...a.violations, ...b.violations], []);
+});
+
 test("壊れた断片と、頼んでいない断片を受け取っても乱れない", async () => {
   const swarm = full(1, 2);
   const [a, b] = swarm.peers as [Peer, Peer];

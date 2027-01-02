@@ -312,7 +312,7 @@ export class Room {
     const content = toJson(FILE_TYPE, manifest);
     const hash = await fileId(content.body);
     this.#checkJoined();
-    this.#files.share(hash, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })));
+    this.#files.share(hash, chunks, (nodeId, ratio) => this.#guard("onProgress", () => onProgress?.({ nodeId, ratio })), file);
     const seq = await (to === undefined ? this.#delivery.send(content) : this.#delivery.sendTo(to, content));
     const id = publicId(this.nodeId, seq, to);
     this.#sentFiles.set(id, hash);
